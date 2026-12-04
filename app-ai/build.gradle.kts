@@ -44,6 +44,11 @@ dependencies {
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 	testCompileOnly("org.projectlombok:lombok")
 	testAnnotationProcessor("org.projectlombok:lombok")
+
+	constraints {
+		// google-genai 등이 전이로 끌어오는 guava 33.4.0-jre 보안 패치 (GHSA-xxph-c9ww-hj94)
+		implementation("com.google.guava:guava:33.7.2-jre")
+	}
 }
 
 tasks.withType<Test> {
