@@ -21,10 +21,10 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	implementation("org.springframework.boot:spring-boot-starter-jdbc")
 	implementation("org.springframework.boot:spring-boot-starter-validation")
-	implementation(platform("org.springframework.ai:spring-ai-bom:2.0.0"))
+	implementation(platform("org.springframework.ai:spring-ai-bom:2.0.3"))
 	implementation("org.springframework.ai:spring-ai-starter-model-bedrock-converse")
 	implementation("com.google.genai:google-genai:1.56.0")
-	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.2")
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.1")
 	runtimeOnly("org.postgresql:postgresql")
 	// RabbitMQ AI job dispatch (spec.md §4.1) — app-main 과 동일 토폴로지 선언 + 컨슈머
 	implementation("org.springframework.boot:spring-boot-starter-amqp")
