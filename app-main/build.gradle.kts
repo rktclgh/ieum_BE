@@ -30,7 +30,7 @@ dependencies {
 	implementation("com.sksamuel.scrimage:scrimage-webp:4.6.5")
 	// WebSocket (SSE 자체는 webmvc 만으로 동작)
 	implementation("org.springframework.boot:spring-boot-starter-websocket")
-	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.2")
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.1")
 	implementation("com.interaso:webpush:1.3.0")
 	// RabbitMQ AI job dispatch (spec.md §4.1) — 토폴로지 선언 + outbox relay publisher
 	implementation("org.springframework.boot:spring-boot-starter-amqp")
