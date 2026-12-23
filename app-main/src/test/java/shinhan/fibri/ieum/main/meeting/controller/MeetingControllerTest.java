@@ -69,6 +69,7 @@ import shinhan.fibri.ieum.main.meeting.service.MeetingService;
 import shinhan.fibri.ieum.main.pin.dto.LocationSnapshot;
 import shinhan.fibri.ieum.main.report.domain.ReportReason;
 import shinhan.fibri.ieum.main.report.dto.CreateReportResponse;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import shinhan.fibri.ieum.main.report.service.MeetingScheduleReportService;
 
 @WebMvcTest(MeetingController.class)
@@ -640,6 +641,18 @@ class MeetingControllerTest {
 			.andExpect(jsonPath("$.canEdit", is(true)))
 			.andExpect(jsonPath("$.canDelete", is(true)))
 			.andExpect(jsonPath("$.canReport", is(false)));
+	}
+
+	@Test
+	void reportScheduleOverTheRateLimitMapsToTooManyRequests() throws Exception {
+		when(scheduleReportService.create(any(), any(), any(), any(), any())).thenThrow(new ReportRateLimitedException());
+
+		mockMvc.perform(post("/api/v1/meetings/{meetingId}/schedules/{scheduleId}/report", 3L, 31L)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"reason\":\"spam\"}")
+				.with(authenticated()))
+			.andExpect(status().isTooManyRequests())
+			.andExpect(jsonPath("$.code", is("REPORT_RATE_LIMITED")));
 	}
 
 	@Test

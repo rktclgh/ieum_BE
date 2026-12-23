@@ -19,6 +19,7 @@ import shinhan.fibri.ieum.main.pin.exception.InvalidPinRequestException;
 import shinhan.fibri.ieum.main.question.exception.InvalidQuestionRequestException;
 import shinhan.fibri.ieum.main.question.exception.QuestionForbiddenException;
 import shinhan.fibri.ieum.main.question.exception.QuestionNotFoundException;
+import shinhan.fibri.ieum.main.question.exception.QuestionRateLimitedException;
 import shinhan.fibri.ieum.main.question.exception.QuestionResolvedException;
 
 @RestControllerAdvice(assignableTypes = QuestionController.class)
@@ -46,6 +47,12 @@ public class QuestionExceptionHandler {
 		log.warn("Resolved question cannot be edited: {}", exception.getMessage());
 		return ResponseEntity.status(HttpStatus.CONFLICT)
 			.body(new AuthErrorResponse("QUESTION_RESOLVED", exception.getMessage()));
+	}
+
+	@ExceptionHandler(QuestionRateLimitedException.class)
+	public ResponseEntity<AuthErrorResponse> handleQuestionRateLimited(QuestionRateLimitedException exception) {
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+			.body(new AuthErrorResponse("QUESTION_RATE_LIMITED", exception.getMessage()));
 	}
 
 	@ExceptionHandler(InvalidQuestionRequestException.class)

@@ -76,6 +76,16 @@ public interface UserSanctionRepository extends JpaRepository<UserSanction, Long
 		@Param("now") OffsetDateTime now
 	);
 
+	/** 이미 해제·기각된 제재도 포함한다 — 운영자가 풀어 준 메시지로 AI가 다시 정지시키지 않게 한다. */
+	@Query("""
+		select count(sanction) > 0
+		from UserSanction sanction, Report report
+		where report.id = sanction.reportId
+		  and report.message.id = :messageId
+		  and sanction.decisionSource = shinhan.fibri.ieum.main.admin.user.domain.SanctionDecisionSource.ai_recommendation
+		""")
+	boolean existsAiSanctionForMessage(@Param("messageId") Long messageId);
+
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select sanction from UserSanction sanction where sanction.id = :sanctionId")
 	Optional<UserSanction> findByIdForUpdate(@Param("sanctionId") Long sanctionId);

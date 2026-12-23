@@ -13,6 +13,7 @@ import shinhan.fibri.ieum.common.auth.domain.User;
 import shinhan.fibri.ieum.common.auth.domain.UserRole;
 import shinhan.fibri.ieum.common.auth.domain.UserStatus;
 import shinhan.fibri.ieum.common.auth.repository.UserRepository;
+import shinhan.fibri.ieum.main.admin.user.domain.SanctionDecisionSource;
 import shinhan.fibri.ieum.main.admin.user.domain.SanctionType;
 import shinhan.fibri.ieum.main.admin.user.domain.UserSanction;
 import shinhan.fibri.ieum.main.admin.user.repository.UserSanctionRepository;
@@ -77,6 +78,11 @@ public class ReportAiResultApplierImpl implements ReportAiResultApplier {
 		if (target.getRole() == UserRole.admin || hasPermanent(effective)) {
 			return ReportAiApplyOutcome.completed(mapped.result().decision(), false);
 		}
+		// 신고 여러 건이 AI 정지를 쌓지 못하게 한다. 대상 유저 row를 잠근 상태라 동시 적용도 여기서 걸러진다.
+		// 심사 결과는 신고에 남으므로 더 긴 제재가 필요하면 운영자가 결정한다.
+		if (hasAiTemporary(effective) || alreadySanctionedByAi(claimed.reportedMessageId())) {
+			return ReportAiApplyOutcome.completed(mapped.result().decision(), false);
+		}
 
 		OffsetDateTime startsAt = effective.stream()
 			.filter(sanction -> sanction.getType() == SanctionType.temporary)
@@ -106,6 +112,15 @@ public class ReportAiResultApplierImpl implements ReportAiResultApplier {
 		return transitioned
 			? ReportAiApplyOutcome.completed(mapped.result().decision(), false)
 			: ReportAiApplyOutcome.stale(mapped.result().decision());
+	}
+
+	private boolean hasAiTemporary(List<UserSanction> sanctions) {
+		return sanctions.stream().anyMatch(sanction -> sanction.getType() == SanctionType.temporary
+			&& sanction.getDecisionSource() == SanctionDecisionSource.ai_recommendation);
+	}
+
+	private boolean alreadySanctionedByAi(Long messageId) {
+		return messageId != null && sanctionRepository.existsAiSanctionForMessage(messageId);
 	}
 
 	private boolean hasPermanent(List<UserSanction> sanctions) {

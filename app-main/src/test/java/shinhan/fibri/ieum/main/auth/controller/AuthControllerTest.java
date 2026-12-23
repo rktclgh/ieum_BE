@@ -35,6 +35,7 @@ import shinhan.fibri.ieum.main.auth.exception.InvalidEmailVerificationCodeExcept
 import shinhan.fibri.ieum.main.auth.exception.InvalidEmailVerificationTokenException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidSocialSignupTokenException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidSocialTokenException;
+import shinhan.fibri.ieum.main.auth.exception.LoginRateLimitedException;
 import shinhan.fibri.ieum.main.auth.exception.NicknameTakenException;
 import shinhan.fibri.ieum.main.auth.service.EmailVerificationService;
 import shinhan.fibri.ieum.main.auth.service.LoginResult;
@@ -56,6 +57,7 @@ import shinhan.fibri.ieum.common.auth.principal.AuthenticatedUser;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.doThrow;
@@ -97,7 +99,7 @@ class AuthControllerTest {
 
 	@Test
 	void sendEmailVerificationCodeReturnsExpirySeconds() throws Exception {
-		when(emailVerificationService.sendSignupCode(any(SendEmailVerificationRequest.class)))
+		when(emailVerificationService.sendSignupCode(any(SendEmailVerificationRequest.class), any()))
 			.thenReturn(new SendEmailVerificationResponse(180));
 
 		mockMvc.perform(post("/api/v1/auth/email/send-code")
@@ -113,7 +115,7 @@ class AuthControllerTest {
 
 	@Test
 	void sendEmailVerificationCodeDoesNotSupportLegacySendPath() throws Exception {
-		when(emailVerificationService.sendSignupCode(any(SendEmailVerificationRequest.class)))
+		when(emailVerificationService.sendSignupCode(any(SendEmailVerificationRequest.class), any()))
 			.thenReturn(new SendEmailVerificationResponse(180));
 
 		mockMvc.perform(post("/api/v1/auth/email/send")
@@ -132,7 +134,7 @@ class AuthControllerTest {
 	void sendEmailVerificationCodeReturnsConflictWhenEmailIsTaken() throws Exception {
 		doThrow(new EmailTakenException())
 			.when(emailVerificationService)
-			.sendSignupCode(any(SendEmailVerificationRequest.class));
+			.sendSignupCode(any(SendEmailVerificationRequest.class), any());
 
 		mockMvc.perform(post("/api/v1/auth/email/send-code")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -150,7 +152,7 @@ class AuthControllerTest {
 	void sendEmailVerificationCodeReturnsTooManyRequestsWhenRateLimited() throws Exception {
 		doThrow(new EmailCodeRateLimitedException())
 			.when(emailVerificationService)
-			.sendSignupCode(any(SendEmailVerificationRequest.class));
+			.sendSignupCode(any(SendEmailVerificationRequest.class), any());
 
 		mockMvc.perform(post("/api/v1/auth/email/send-code")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -168,7 +170,7 @@ class AuthControllerTest {
 	void sendEmailVerificationCodeReturnsBadGatewayWhenMailDeliveryFails() throws Exception {
 		doThrow(new EmailDeliveryFailedException())
 			.when(emailVerificationService)
-			.sendSignupCode(any(SendEmailVerificationRequest.class));
+			.sendSignupCode(any(SendEmailVerificationRequest.class), any());
 
 		mockMvc.perform(post("/api/v1/auth/email/send-code")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -273,8 +275,31 @@ class AuthControllerTest {
 	}
 
 	@Test
+	void loginReturnsGenericTooManyRequestsAndIgnoresSpoofedForwardedFor() throws Exception {
+		doThrow(new LoginRateLimitedException())
+			.when(loginService)
+			.login(any(LoginRequest.class), eq("203.0.113.10"));
+
+		mockMvc.perform(post("/api/v1/auth/login")
+				.with(request -> {
+					request.setRemoteAddr("203.0.113.10");
+					return request;
+				})
+				.header("X-Forwarded-For", "198.51.100.77")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "email": "USER@example.com",
+					  "password": "Passw@rd123"
+					}
+					"""))
+			.andExpect(status().isTooManyRequests())
+			.andExpect(jsonPath("$.code", is("LOGIN_RATE_LIMITED")));
+	}
+
+	@Test
 	void loginReturnsUserSummaryAndAuthCookies() throws Exception {
-		when(loginService.login(any(LoginRequest.class)))
+		when(loginService.login(any(LoginRequest.class), any()))
 			.thenReturn(new LoginResult(
 				new LoginResponse(42L, UserRole.user, false),
 				"access-token",

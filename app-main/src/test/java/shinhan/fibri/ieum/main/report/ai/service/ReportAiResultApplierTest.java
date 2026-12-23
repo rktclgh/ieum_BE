@@ -25,6 +25,7 @@ import shinhan.fibri.ieum.common.auth.domain.User;
 import shinhan.fibri.ieum.common.auth.domain.UserRole;
 import shinhan.fibri.ieum.common.auth.domain.UserStatus;
 import shinhan.fibri.ieum.common.auth.repository.UserRepository;
+import shinhan.fibri.ieum.main.admin.user.domain.SanctionDecisionSource;
 import shinhan.fibri.ieum.main.admin.user.domain.SanctionType;
 import shinhan.fibri.ieum.main.admin.user.domain.UserSanction;
 import shinhan.fibri.ieum.main.admin.user.repository.UserSanctionRepository;
@@ -71,6 +72,7 @@ class ReportAiResultApplierTest {
 		when(userRepository.findByIdForUpdate(30L)).thenReturn(Optional.of(target));
 		UserSanction current = mock(UserSanction.class);
 		when(current.getType()).thenReturn(SanctionType.temporary);
+		when(current.getDecisionSource()).thenReturn(SanctionDecisionSource.admin);
 		when(current.getEndsAt()).thenReturn(NOW.plusHours(24));
 		when(sanctionRepository.findEffectiveSanctionsForUpdate(30L, NOW)).thenReturn(List.of(current));
 		when(workRepository.markCompleted(900L, claimed.attemptId(), result)).thenReturn(true);
@@ -163,6 +165,40 @@ class ReportAiResultApplierTest {
 		assertThat(applier.apply(claimed, response))
 			.isEqualTo(ReportAiApplyOutcome.completed("suspend", false));
 		verify(sanctionRepository, never()).saveAndFlush(org.mockito.ArgumentMatchers.any());
+		verify(postCommitActions, never()).schedule(30L);
+	}
+
+	@Test
+	void doesNotExtendAnAlreadyActiveAiSanction() {
+		UserSanction active = mock(UserSanction.class);
+		when(active.getType()).thenReturn(SanctionType.temporary);
+		when(active.getDecisionSource()).thenReturn(SanctionDecisionSource.ai_recommendation);
+
+		assertCompletesWithoutNewSanction(List.of(active));
+	}
+
+	@Test
+	void appliesAtMostOneAiSanctionPerMessageEvenAfterTheFirstWasRevokedOrExpired() {
+		when(sanctionRepository.existsAiSanctionForMessage(3L)).thenReturn(true);
+
+		assertCompletesWithoutNewSanction(List.of());
+	}
+
+	private void assertCompletesWithoutNewSanction(List<UserSanction> effective) {
+		ClaimedReport claimed = claimed();
+		ReportReviewResponse response = mock(ReportReviewResponse.class);
+		ReportAiReviewResult result = result("suspend");
+		when(mapper.map(response, NOW)).thenReturn(new MappedReportAiReview(result, Duration.ofHours(72)));
+		User target = mock(User.class);
+		when(target.getRole()).thenReturn(UserRole.user);
+		when(userRepository.findByIdForUpdate(30L)).thenReturn(Optional.of(target));
+		when(sanctionRepository.findEffectiveSanctionsForUpdate(30L, NOW)).thenReturn(effective);
+		when(workRepository.markCompleted(900L, claimed.attemptId(), result)).thenReturn(true);
+
+		assertThat(applier.apply(claimed, response)).isEqualTo(ReportAiApplyOutcome.completed("suspend", false));
+
+		verify(sanctionRepository, never()).saveAndFlush(any());
+		verify(target, never()).suspend();
 		verify(postCommitActions, never()).schedule(30L);
 	}
 

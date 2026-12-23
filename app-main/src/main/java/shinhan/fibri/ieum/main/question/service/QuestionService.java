@@ -40,6 +40,7 @@ import shinhan.fibri.ieum.main.question.dto.QuestionUpdateRequest;
 import shinhan.fibri.ieum.main.question.exception.InvalidQuestionRequestException;
 import shinhan.fibri.ieum.main.question.exception.QuestionForbiddenException;
 import shinhan.fibri.ieum.main.question.exception.QuestionNotFoundException;
+import shinhan.fibri.ieum.main.question.exception.QuestionRateLimitedException;
 import shinhan.fibri.ieum.main.question.exception.QuestionResolvedException;
 import shinhan.fibri.ieum.main.question.repository.AnswerItemProjection;
 import shinhan.fibri.ieum.main.question.repository.MyQuestionItemProjection;
@@ -66,6 +67,7 @@ public class QuestionService {
 	private final AiJobOutboxWriter aiJobOutboxWriter;
 	private final ApplicationEventPublisher eventPublisher;
 	private final QuestionDeletionExecutor questionDeletionExecutor;
+	private final QuestionRateLimiter questionRateLimiter;
 
 	@Transactional
 	public QuestionDetailResponse create(AuthenticatedUser principal, QuestionCreateRequest request) {
@@ -73,6 +75,9 @@ public class QuestionService {
 		List<File> files = validateImages(imageFileIds, principal.userId());
 		User author = userRepository.findByIdAndDeletedAtIsNull(principal.userId())
 			.orElseThrow(() -> new InvalidQuestionRequestException("QUESTION_AUTHOR_NOT_FOUND", "author", "Author not found"));
+		if (!questionRateLimiter.tryAcquireCreation(principal.userId())) {
+			throw new QuestionRateLimitedException();
+		}
 
 		Long pinId = pinWriter.create(
 			principal.userId(),
@@ -138,6 +143,10 @@ public class QuestionService {
 
 		// 3. 티켓 재무장(task lock 먼저 — finalize와 동일 순서로 데드락 회피).
 		boolean regenerationRequested = questionAnswerTicketWriter.requestRegeneration(questionId);
+		// 한도를 넘으면 예외로 재무장까지 롤백한다. AI 작업이 생기지 않는 수정은 세지 않는다.
+		if (regenerationRequested && !questionRateLimiter.tryAcquireRegeneration(principal.userId())) {
+			throw new QuestionRateLimitedException();
+		}
 
 		// 4. 본문 갱신(question lock, 권위 판정). 그 사이 확정/삭제됐으면 롤백(3의 재무장도 함께).
 		Question question = questionRepository.findByIdForUpdate(questionId)

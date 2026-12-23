@@ -37,6 +37,7 @@ import shinhan.fibri.ieum.main.chat.exception.NotRoomMemberException;
 import shinhan.fibri.ieum.main.report.dto.CreateReportRequest;
 import shinhan.fibri.ieum.main.report.dto.CreateReportResponse;
 import shinhan.fibri.ieum.main.report.exception.ReportMessageNotFoundException;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import shinhan.fibri.ieum.main.report.service.ReportService;
 
 @WebMvcTest(ReportController.class)
@@ -118,6 +119,19 @@ class ReportControllerTest {
 				.with(authenticated()))
 			.andExpect(status().isNotFound())
 			.andExpect(jsonPath("$.code", is("REPORT_MESSAGE_NOT_FOUND")));
+	}
+
+	@Test
+	void mapsRateLimitToTooManyRequests() throws Exception {
+		doThrow(new ReportRateLimitedException())
+			.when(reportService).create(any(AuthenticatedUser.class), any(CreateReportRequest.class));
+
+		mockMvc.perform(post("/api/v1/reports")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"messageId\":500,\"reason\":\"spam\"}")
+				.with(authenticated()))
+			.andExpect(status().isTooManyRequests())
+			.andExpect(jsonPath("$.code", is("REPORT_RATE_LIMITED")));
 	}
 
 	@Test

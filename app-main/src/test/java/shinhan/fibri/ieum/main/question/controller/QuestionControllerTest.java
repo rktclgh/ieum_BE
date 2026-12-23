@@ -49,6 +49,7 @@ import shinhan.fibri.ieum.main.question.dto.QuestionDetailResponse;
 import shinhan.fibri.ieum.main.question.dto.QuestionUpdateRequest;
 import shinhan.fibri.ieum.main.question.exception.QuestionForbiddenException;
 import shinhan.fibri.ieum.main.question.exception.QuestionNotFoundException;
+import shinhan.fibri.ieum.main.question.exception.QuestionRateLimitedException;
 import shinhan.fibri.ieum.main.question.exception.QuestionResolvedException;
 import shinhan.fibri.ieum.main.question.service.QuestionService;
 
@@ -214,6 +215,19 @@ class QuestionControllerTest {
 					"""))
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.code", is("QUESTION_RESOLVED")));
+	}
+
+	@Test
+	void updateOverTheRegenerationLimitMapsTo429() throws Exception {
+		when(questionService.update(any(AuthenticatedUser.class), eq(200L), any(QuestionUpdateRequest.class)))
+			.thenThrow(new QuestionRateLimitedException());
+
+		mockMvc.perform(patch("/api/v1/questions/200")
+				.with(authenticated())
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"title\":\"updated title\",\"content\":\"updated content\"}"))
+			.andExpect(status().isTooManyRequests())
+			.andExpect(jsonPath("$.code", is("QUESTION_RATE_LIMITED")));
 	}
 
 	@Test

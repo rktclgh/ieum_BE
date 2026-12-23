@@ -27,12 +27,14 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import shinhan.fibri.ieum.common.ai.report.dto.ReportReviewRequest;
 import shinhan.fibri.ieum.common.ai.report.dto.ReportReviewResponse;
 import shinhan.fibri.ieum.main.ai.client.AiServiceClient;
 import shinhan.fibri.ieum.main.file.storage.FileObjectMetadata;
 import shinhan.fibri.ieum.main.file.storage.FileStorage;
 import shinhan.fibri.ieum.main.file.storage.StoredFileStream;
+import shinhan.fibri.ieum.main.mail.UserSuspensionEventPublisher;
 import shinhan.fibri.ieum.main.report.domain.ReportReason;
 import shinhan.fibri.ieum.main.report.repository.ClaimedReport;
 import shinhan.fibri.ieum.main.report.repository.JdbcReportAiWorkRepository;
@@ -69,6 +71,9 @@ class ReportAiPipelineIntegrationTest {
 	@Autowired
 	private FakeAiServiceClient aiServiceClient;
 
+	@MockitoBean
+	private UserSuspensionEventPublisher suspensionEventPublisher;
+
 	private long reportId;
 	private String contextSnapshot;
 	private String contextHash;
@@ -92,7 +97,7 @@ class ReportAiPipelineIntegrationTest {
 	void setUp() {
 		aiServiceClient.reset();
 		seedUsersAndRoom();
-		reportId = insertDueReport();
+		reportId = insertDueReport(100L);
 		contextSnapshot = reportContextSnapshot(reportId);
 		contextHash = sha256(contextSnapshot);
 		jdbc.sql("UPDATE reports SET context_hash = :contextHash WHERE report_id = :reportId")
@@ -136,6 +141,55 @@ class ReportAiPipelineIntegrationTest {
 		assertThat(userStatus(2L)).isEqualTo("suspended");
 	}
 
+	@Test
+	void repeatedReportsOfOneMessageNeverStackOrReapplyAiSanctions() {
+		assertThat(processor.processNext()).isTrue();
+		flushAndClear();
+		assertThat(allAiSanctionCount()).isEqualTo(1);
+
+		long whileActive = insertVerifiedReport(100L);
+		assertThat(processor.processNext()).isTrue();
+		flushAndClear();
+		assertThat(allAiSanctionCount()).isEqualTo(1);
+		reportId = whileActive;
+		assertThat(reportState()).isEqualTo("completed");
+
+		jdbc.sql("UPDATE user_sanctions SET revoked_at = :now, revoked_by = 1").param("now", NOW).update();
+		insertVerifiedReport(100L);
+		assertThat(processor.processNext()).isTrue();
+		flushAndClear();
+		assertThat(allAiSanctionCount()).isEqualTo(1);
+
+		jdbc.sql("""
+			INSERT INTO messages (message_id, room_id, sender_id, content, created_at)
+			VALUES (102, 10, 2, 'another abusive message', :now)
+			""").param("now", NOW).update();
+		insertVerifiedReport(102L);
+		assertThat(processor.processNext()).isTrue();
+		flushAndClear();
+		assertThat(allAiSanctionCount()).isEqualTo(2);
+	}
+
+	private void flushAndClear() {
+		entityManager.flush();
+		entityManager.clear();
+	}
+
+	private long insertVerifiedReport(long messageId) {
+		long id = insertDueReport(messageId);
+		jdbc.sql("UPDATE reports SET context_hash = :contextHash WHERE report_id = :reportId")
+			.param("contextHash", sha256(reportContextSnapshot(id)))
+			.param("reportId", id)
+			.update();
+		return id;
+	}
+
+	private int allAiSanctionCount() {
+		return jdbc.sql("SELECT COUNT(*) FROM user_sanctions WHERE user_id = 2 AND decision_source = 'ai_recommendation'")
+			.query(Integer.class)
+			.single();
+	}
+
 	private void seedUsersAndRoom() {
 		jdbc.sql("""
 			INSERT INTO users (user_id, email, provider, password_hash, nickname, email_verified, role, status, created_at, updated_at)
@@ -159,19 +213,20 @@ class ReportAiPipelineIntegrationTest {
 			.update();
 	}
 
-	private long insertDueReport() {
+	private long insertDueReport(long messageId) {
 		return jdbc.sql("""
 			INSERT INTO reports (
 			    reporter_id, message_id, reported_user_id, reason, detail, context_snapshot, context_hash,
 			    status, ai_review_state, ai_attempts, ai_next_attempt_at, created_at
 			)
 			VALUES (
-			    1, 100, 2, 'abuse', 'reported abusive message', :snapshot::jsonb, :contextHash,
+			    1, :messageId, 2, 'abuse', 'reported abusive message', :snapshot::jsonb, :contextHash,
 			    'pending', 'pending', 0, :dueAt, :createdAt
 			)
 			RETURNING report_id
 			""")
-			.param("snapshot", rawSnapshot())
+			.param("messageId", messageId)
+			.param("snapshot", rawSnapshot().replace("\"messageId\": 100", "\"messageId\": " + messageId))
 			.param("contextHash", "0".repeat(64))
 			.param("dueAt", NOW.minusMinutes(1))
 			.param("createdAt", NOW)
@@ -356,7 +411,7 @@ class ReportAiPipelineIntegrationTest {
 
 		ReportReviewResponse suspendHighResponse() {
 			var evidence = objectMapper.createArrayNode();
-			evidence.addObject().put("messageId", 100L).put("type", "text");
+			evidence.addObject().put("messageId", lastRequest.reportedMessageId()).put("type", "text");
 			var matchedRules = objectMapper.createArrayNode();
 			matchedRules.addObject().put("ruleCode", "ABUSE-HIGH-001").put("revision", 1);
 			var policySnapshot = objectMapper.createObjectNode();

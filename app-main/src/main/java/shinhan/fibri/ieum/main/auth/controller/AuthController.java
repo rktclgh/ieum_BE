@@ -1,5 +1,6 @@
 package shinhan.fibri.ieum.main.auth.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -56,9 +57,13 @@ public class AuthController {
 
 	@PostMapping("/email/send-code")
 	public ResponseEntity<SendEmailVerificationResponse> sendEmailVerificationCode(
-		@Valid @RequestBody SendEmailVerificationRequest request
+		@Valid @RequestBody SendEmailVerificationRequest request,
+		HttpServletRequest httpRequest
 	) {
-		SendEmailVerificationResponse response = emailVerificationService.sendSignupCode(request);
+		SendEmailVerificationResponse response = emailVerificationService.sendSignupCode(
+			request,
+			httpRequest.getRemoteAddr()
+		);
 		return ResponseEntity.ok(response);
 	}
 
@@ -93,9 +98,10 @@ public class AuthController {
 	@PostMapping("/login")
 	public ResponseEntity<LoginResponse> login(
 		@Valid @RequestBody LoginRequest request,
+		HttpServletRequest httpRequest,
 		HttpServletResponse response
 	) {
-		LoginResult result = loginService.login(request);
+		LoginResult result = loginService.login(request, httpRequest.getRemoteAddr());
 		authCookieWriter.writeLoginCookies(
 			response,
 			result.accessToken(),

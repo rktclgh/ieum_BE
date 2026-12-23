@@ -45,6 +45,7 @@ import shinhan.fibri.ieum.main.report.domain.ReportReason;
 import shinhan.fibri.ieum.main.report.domain.ReportTargetType;
 import shinhan.fibri.ieum.main.report.dto.CreateReportRequest;
 import shinhan.fibri.ieum.main.report.exception.ReportMessageNotFoundException;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import shinhan.fibri.ieum.main.report.repository.ReportRepository;
 import shinhan.fibri.ieum.main.question.domain.Question;
 import shinhan.fibri.ieum.main.question.repository.QuestionRepository;
@@ -59,6 +60,7 @@ class ReportServiceTest {
 	private final AnswerRepository answerRepository = org.mockito.Mockito.mock(AnswerRepository.class);
 	private final AnswerImageRepository answerImageRepository = org.mockito.Mockito.mock(AnswerImageRepository.class);
 	private final QuestionRepository questionRepository = org.mockito.Mockito.mock(QuestionRepository.class);
+	private final ReportRateLimiter reportRateLimiter = org.mockito.Mockito.mock(ReportRateLimiter.class);
 	private final ReportService service = new ReportService(
 		messageRepository,
 		chatMemberRepository,
@@ -67,7 +69,8 @@ class ReportServiceTest {
 		snapshotFactory,
 		answerRepository,
 		answerImageRepository,
-		questionRepository
+		questionRepository,
+		reportRateLimiter
 	);
 	private final ReportContextSnapshot contextSnapshot = new ReportContextSnapshot(
 		"{\"schemaVersion\":1,\"reported\":{\"messageId\":500}}",
@@ -80,6 +83,7 @@ class ReportServiceTest {
 
 	@BeforeEach
 	void setUpSnapshotFactory() {
+		when(reportRateLimiter.tryAcquire(42L)).thenReturn(true);
 		when(snapshotFactory.create(anyLong(), anyList(), any(Message.class), anyList())).thenReturn(contextSnapshot);
 		when(snapshotFactory.createAnswer(any(Answer.class), anyList())).thenReturn(answerSnapshot);
 	}
@@ -94,7 +98,7 @@ class ReportServiceTest {
 		Message after = message(501L, room, reporter, "after", "2026-07-09T10:01:00+09:00");
 		when(messageRepository.findById(500L)).thenReturn(Optional.of(reportedMessage));
 		when(chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(100L, 42L)).thenReturn(true);
-		when(userRepository.findByIdAndDeletedAtIsNull(42L)).thenReturn(Optional.of(reporter));
+		when(userRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(reporter));
 		when(messageRepository.findContextBeforeMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
 			.thenReturn(List.of(before));
 		when(messageRepository.findContextAfterMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
@@ -133,7 +137,7 @@ class ReportServiceTest {
 		Message reportedMessage = message(500L, room, reported, "reported-message", "2026-07-09T10:00:00+09:00");
 		when(messageRepository.findById(500L)).thenReturn(Optional.of(reportedMessage));
 		when(chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(100L, 42L)).thenReturn(true);
-		when(userRepository.findByIdAndDeletedAtIsNull(42L)).thenReturn(Optional.of(reporter));
+		when(userRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(reporter));
 		when(messageRepository.findContextBeforeMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
 			.thenReturn(List.of());
 		when(messageRepository.findContextAfterMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
@@ -163,7 +167,7 @@ class ReportServiceTest {
 		Message reportedMessage = message(500L, room, reported, "reported-message", "2026-07-09T10:00:00+09:00");
 		when(messageRepository.findById(500L)).thenReturn(Optional.of(reportedMessage));
 		when(chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(100L, 42L)).thenReturn(true);
-		when(userRepository.findByIdAndDeletedAtIsNull(42L)).thenReturn(Optional.of(reporter));
+		when(userRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(reporter));
 		when(messageRepository.findContextBeforeMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
 			.thenReturn(List.of());
 		when(messageRepository.findContextAfterMessage(100L, reportedMessage.getCreatedAt(), 500L, Pageable.ofSize(20)))
@@ -220,6 +224,59 @@ class ReportServiceTest {
 
 		assertThatThrownBy(() -> service.create(principal(42L), new CreateReportRequest(500L, ReportReason.spam, null)))
 			.isInstanceOf(ReportMessageNotFoundException.class);
+
+		verifyNoInteractions(reportRepository);
+	}
+
+	@Test
+	void repeatedMessageReportReturnsTheExistingReportWithoutCreatingAnother() {
+		User reporter = user(42L, "reporter@example.com", "reporter");
+		User reported = user(77L, "reported@example.com", "reported");
+		Message reportedMessage = message(
+			500L, room(ChatRoom.direct(42L, 77L), 100L), reported, "reported-message", "2026-07-09T10:00:00+09:00"
+		);
+		Report existing = Report.messageReport(reporter, reportedMessage, ReportReason.abuse, null, contextSnapshot);
+		setField(existing, "id", 900L);
+		when(messageRepository.findById(500L)).thenReturn(Optional.of(reportedMessage));
+		when(chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(100L, 42L)).thenReturn(true);
+		when(userRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(reporter));
+		when(reportRepository.findFirstByReporter_IdAndMessage_IdOrderByIdAsc(42L, 500L))
+			.thenReturn(Optional.of(existing));
+
+		assertThat(service.create(principal(42L), new CreateReportRequest(500L, ReportReason.spam, "again")).reportId())
+			.isEqualTo(900L);
+
+		verify(reportRepository, org.mockito.Mockito.never()).save(any(Report.class));
+	}
+
+	@Test
+	void messageReportsOverTheRateLimitAreRejected() {
+		User reported = user(77L, "reported@example.com", "reported");
+		Message reportedMessage = message(
+			500L, room(ChatRoom.direct(42L, 77L), 100L), reported, "reported-message", "2026-07-09T10:00:00+09:00"
+		);
+		when(messageRepository.findById(500L)).thenReturn(Optional.of(reportedMessage));
+		when(chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(100L, 42L)).thenReturn(true);
+		when(userRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(user(42L, "reporter@example.com", "reporter")));
+		when(reportRateLimiter.tryAcquire(42L)).thenReturn(false);
+
+		assertThatThrownBy(() -> service.create(principal(42L), new CreateReportRequest(500L, ReportReason.spam, null)))
+			.isInstanceOf(ReportRateLimitedException.class);
+
+		verify(reportRepository, org.mockito.Mockito.never()).save(any(Report.class));
+	}
+
+	@Test
+	void answerReportsOverTheRateLimitAreRejected() {
+		when(answerRepository.findById(500L))
+			.thenReturn(Optional.of(answer(500L, Answer.createHuman(10L, 77L, "human answer"))));
+		when(questionRepository.findActiveByIdForShare(10L)).thenReturn(Optional.of(question(10L, 42L)));
+		when(userRepository.findByIdAndDeletedAtIsNull(42L))
+			.thenReturn(Optional.of(user(42L, "reporter@example.com", "reporter")));
+		when(reportRateLimiter.tryAcquire(42L)).thenReturn(false);
+
+		assertThatThrownBy(() -> service.createAnswer(principal(42L), 500L, ReportReason.spam, null))
+			.isInstanceOf(ReportRateLimitedException.class);
 
 		verifyNoInteractions(reportRepository);
 	}

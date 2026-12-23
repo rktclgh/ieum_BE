@@ -58,18 +58,12 @@ public class InquiryController {
 		@Valid @RequestBody SuspendedUserInquiryRequest request,
 		HttpServletRequest httpRequest
 	) {
-		if (!suspendedUserInquiryRateLimiter.tryAcquire(clientIp(httpRequest))) {
+		// X-Forwarded-For는 클라이언트가 임의로 채울 수 있다. 운영은 forward-headers-strategy=native로
+		// Tomcat이 신뢰 프록시(nginx)를 걷어낸 실제 주소를 remoteAddr에 넣어 준다.
+		if (!suspendedUserInquiryRateLimiter.tryAcquire(httpRequest.getRemoteAddr())) {
 			throw new SuspendedUserInquiryRateLimitedException();
 		}
 		suspendedUserInquiryService.send(request);
 		return ResponseEntity.ok().build();
-	}
-
-	private String clientIp(HttpServletRequest request) {
-		String forwardedFor = request.getHeader("X-Forwarded-For");
-		if (forwardedFor != null && !forwardedFor.isBlank()) {
-			return forwardedFor.split(",", 2)[0].trim();
-		}
-		return request.getRemoteAddr();
 	}
 }

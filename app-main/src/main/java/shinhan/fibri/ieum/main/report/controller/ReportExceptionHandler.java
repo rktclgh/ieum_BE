@@ -14,6 +14,7 @@ import shinhan.fibri.ieum.main.answer.exception.AnswerNotFoundException;
 import shinhan.fibri.ieum.main.auth.dto.AuthErrorResponse;
 import shinhan.fibri.ieum.main.chat.exception.NotRoomMemberException;
 import shinhan.fibri.ieum.main.report.exception.ReportMessageNotFoundException;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import tools.jackson.databind.exc.MismatchedInputException;
 
 @RestControllerAdvice(assignableTypes = {ReportController.class, AnswerReportController.class})
@@ -50,6 +51,12 @@ public class ReportExceptionHandler {
 	public ResponseEntity<AuthErrorResponse> handleMessageNotFound(ReportMessageNotFoundException exception) {
 		return ResponseEntity.status(HttpStatus.NOT_FOUND)
 			.body(new AuthErrorResponse("REPORT_MESSAGE_NOT_FOUND", exception.getMessage()));
+	}
+
+	@ExceptionHandler(ReportRateLimitedException.class)
+	public ResponseEntity<AuthErrorResponse> handleReportRateLimited(ReportRateLimitedException exception) {
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+			.body(new AuthErrorResponse("REPORT_RATE_LIMITED", exception.getMessage()));
 	}
 
 	@ExceptionHandler(NotRoomMemberException.class)

@@ -23,6 +23,7 @@ import shinhan.fibri.ieum.main.meeting.exception.ScheduleAlreadyExistsException;
 import shinhan.fibri.ieum.main.meeting.exception.ScheduleNotCancellableException;
 import shinhan.fibri.ieum.main.meeting.exception.ScheduleNotFoundException;
 import shinhan.fibri.ieum.main.meeting.exception.SchedulePermissionDeniedException;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 
 @RestControllerAdvice(assignableTypes = MeetingController.class)
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -48,6 +49,12 @@ public class MeetingExceptionHandler {
 				exception.getMessage(),
 				List.of(new AuthErrorResponse.FieldError(exception.field(), exception.getMessage()))
 			));
+	}
+
+	@ExceptionHandler(ReportRateLimitedException.class)
+	public ResponseEntity<AuthErrorResponse> handleReportRateLimited(ReportRateLimitedException exception) {
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+			.body(new AuthErrorResponse("REPORT_RATE_LIMITED", exception.getMessage()));
 	}
 
 	@ExceptionHandler(MeetingNotFoundException.class)

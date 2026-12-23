@@ -36,6 +36,19 @@ public interface ChatMemberRepository extends JpaRepository<ChatMember, ChatMemb
 		""")
 	List<Long> findActiveUserIdsByRoomId(@Param("roomId") Long roomId);
 
+	// 나간 멤버(left_at IS NOT NULL)도 포함한다. id만 읽어 이후 벌크 UPDATE(restoreLeftMembers…)와
+	// 영속성 컨텍스트가 어긋나지 않게 한다.
+	@Query("""
+		SELECT member.user.id
+		FROM ChatMember member
+		WHERE member.room.id = :roomId
+		  AND member.user.id <> :userId
+		""")
+	List<Long> findOtherMemberUserIdsIncludingLeft(
+		@Param("roomId") Long roomId,
+		@Param("userId") Long userId
+	);
+
 	@Query("""
 		SELECT member
 		FROM ChatMember member

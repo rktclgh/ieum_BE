@@ -83,6 +83,20 @@ class RedisEmailVerificationRateLimiterTest {
 	}
 
 	@Test
+	void tryConsumeSignupSendFromIpCapsShortWindowAndDay() {
+		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+		RedisEmailVerificationRateLimiter rateLimiter = new RedisEmailVerificationRateLimiter(redisTemplate);
+		List<String> windowKey = List.of("auth:email:signup:send-count:ip:window:203.0.113.10");
+		List<String> dayKey = List.of("auth:email:signup:send-count:ip:day:203.0.113.10");
+		when(redisTemplate.execute(anyLongRedisScript(), eq(windowKey), eq("600"))).thenReturn(20L, 21L, 1L);
+		when(redisTemplate.execute(anyLongRedisScript(), eq(dayKey), eq("86400"))).thenReturn(100L, 101L);
+
+		assertThat(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).isTrue();
+		assertThat(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).isFalse();
+		assertThat(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).isFalse();
+	}
+
+	@Test
 	void tryConsumeSignupVerifyFailureAllowsFirstFiveFailuresUsingCodeTtl() {
 		StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
 		when(redisTemplate.execute(

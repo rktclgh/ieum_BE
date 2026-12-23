@@ -9,6 +9,7 @@ import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.simp.annotation.SendToUser;
 import org.springframework.stereotype.Controller;
 import shinhan.fibri.ieum.main.chat.dto.SendChatMessageRequest;
+import shinhan.fibri.ieum.main.chat.exception.BlockedChatException;
 import shinhan.fibri.ieum.main.chat.exception.ChatRoomNotFoundException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatMessageException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatSessionException;
@@ -51,6 +52,12 @@ public class ChatWebSocketController {
 	@SendToUser("/queue/errors")
 	public ChatWebSocketErrorResponse handleNotRoomMember(NotRoomMemberException exception) {
 		return new ChatWebSocketErrorResponse("NOT_ROOM_MEMBER", exception.getMessage(), null);
+	}
+
+	@MessageExceptionHandler(BlockedChatException.class)
+	@SendToUser("/queue/errors")
+	public ChatWebSocketErrorResponse handleBlockedChat(BlockedChatException exception) {
+		return new ChatWebSocketErrorResponse("BLOCKED", exception.getMessage(), null);
 	}
 
 	@MessageExceptionHandler(ChatRoomNotFoundException.class)

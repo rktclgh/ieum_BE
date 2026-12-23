@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import shinhan.fibri.ieum.common.auth.domain.GenderType;
@@ -42,14 +43,21 @@ class MeetingScheduleReportServiceTest {
 	private final UserRepository userRepository = org.mockito.Mockito.mock(UserRepository.class);
 	private final ReportRepository reportRepository = org.mockito.Mockito.mock(ReportRepository.class);
 	private final ReportContextSnapshotFactory snapshotFactory = org.mockito.Mockito.mock(ReportContextSnapshotFactory.class);
+	private final ReportRateLimiter reportRateLimiter = org.mockito.Mockito.mock(ReportRateLimiter.class);
 	private final MeetingScheduleReportService service = new MeetingScheduleReportService(
 		meetingRepository,
 		scheduleRepository,
 		participantRepository,
 		userRepository,
 		reportRepository,
-		snapshotFactory
+		snapshotFactory,
+		reportRateLimiter
 	);
+
+	@BeforeEach
+	void allowReports() {
+		org.mockito.Mockito.when(reportRateLimiter.tryAcquire(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+	}
 
 	@Test
 	void joinedMemberReportsAnotherMembersFutureScheduleAsManualReview() {

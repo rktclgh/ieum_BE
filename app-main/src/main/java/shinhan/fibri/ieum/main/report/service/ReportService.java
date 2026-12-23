@@ -1,6 +1,7 @@
 package shinhan.fibri.ieum.main.report.service;
 
 import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +25,7 @@ import shinhan.fibri.ieum.main.report.domain.ReportReason;
 import shinhan.fibri.ieum.main.report.dto.CreateReportRequest;
 import shinhan.fibri.ieum.main.report.dto.CreateReportResponse;
 import shinhan.fibri.ieum.main.report.exception.ReportMessageNotFoundException;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import shinhan.fibri.ieum.main.report.repository.ReportRepository;
 import shinhan.fibri.ieum.main.question.repository.QuestionRepository;
 import shinhan.fibri.ieum.main.user.exception.UserNotFoundException;
@@ -42,6 +44,7 @@ public class ReportService {
 	private final AnswerRepository answerRepository;
 	private final AnswerImageRepository answerImageRepository;
 	private final QuestionRepository questionRepository;
+	private final ReportRateLimiter reportRateLimiter;
 
 	public ReportService(
 		MessageRepository messageRepository,
@@ -51,7 +54,8 @@ public class ReportService {
 		ReportContextSnapshotFactory snapshotFactory,
 		AnswerRepository answerRepository,
 		AnswerImageRepository answerImageRepository,
-		QuestionRepository questionRepository
+		QuestionRepository questionRepository,
+		ReportRateLimiter reportRateLimiter
 	) {
 		this.messageRepository = messageRepository;
 		this.chatMemberRepository = chatMemberRepository;
@@ -61,6 +65,7 @@ public class ReportService {
 		this.answerRepository = answerRepository;
 		this.answerImageRepository = answerImageRepository;
 		this.questionRepository = questionRepository;
+		this.reportRateLimiter = reportRateLimiter;
 	}
 
 	@Transactional
@@ -72,8 +77,17 @@ public class ReportService {
 		if (!chatMemberRepository.existsByRoom_IdAndUser_IdAndLeftAtIsNull(roomId, principal.userId())) {
 			throw new NotRoomMemberException();
 		}
-		User reporter = userRepository.findByIdAndDeletedAtIsNull(principal.userId())
+		// 신고자 row 잠금으로 같은 사람의 동시 중복 신고를 직렬화한다(DB 유니크 제약이 없다).
+		User reporter = userRepository.findByIdForUpdate(principal.userId())
 			.orElseThrow(UserNotFoundException::new);
+		Optional<Report> existing = reportRepository.findFirstByReporter_IdAndMessage_IdOrderByIdAsc(
+			principal.userId(),
+			reportedMessage.getId()
+		);
+		if (existing.isPresent()) {
+			return new CreateReportResponse(existing.get().getId());
+		}
+		ensureWithinRateLimit(principal);
 
 		List<Message> before = messageRepository.findContextBeforeMessage(
 			roomId,
@@ -113,6 +127,7 @@ public class ReportService {
 			.orElseThrow(AnswerNotFoundException::new);
 		User reporter = userRepository.findByIdAndDeletedAtIsNull(principal.userId())
 			.orElseThrow(UserNotFoundException::new);
+		ensureWithinRateLimit(principal);
 		User reportedUser = answer.isAi() ? null : userRepository.getReferenceById(answer.getAuthorId());
 		List<AnswerImage> images = answerImageRepository.findByAnswerIdInOrderBySortOrderAsc(List.of(answerId));
 		ReportContextSnapshot contextSnapshot = snapshotFactory.createAnswer(answer, images);
@@ -126,6 +141,12 @@ public class ReportService {
 		));
 		logReportReceived(report);
 		return new CreateReportResponse(report.getId());
+	}
+
+	private void ensureWithinRateLimit(AuthenticatedUser principal) {
+		if (!reportRateLimiter.tryAcquire(principal.userId())) {
+			throw new ReportRateLimitedException();
+		}
 	}
 
 	private void logReportReceived(Report report) {
