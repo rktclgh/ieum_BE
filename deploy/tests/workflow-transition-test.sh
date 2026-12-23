@@ -55,7 +55,8 @@ if grep -Fq 'ieum-release "$inner" > "$root/release.tar.sig"' <<<"$sign"; then
 fi
 
 sshsig_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ieum-workflow-sshsig.XXXXXX")"
-trap 'rm -rf "$sshsig_tmp"' EXIT
+plan_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ieum-workflow-plan.XXXXXX")"
+trap 'rm -rf "$sshsig_tmp" "$plan_tmp"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$sshsig_tmp/signing-key"
 printf 'signed release fixture\n' >"$sshsig_tmp/release.tar"
 printf 'ieum-release %s\n' "$(awk '{print $1 " " $2}' "$sshsig_tmp/signing-key.pub")" >"$sshsig_tmp/allowed-signers"
@@ -65,4 +66,45 @@ test -s "$sshsig_tmp/release.tar.sig" || fail "streamed SSH signature is empty"
 ssh-keygen -Y verify -n ieum-release -I ieum-release -f "$sshsig_tmp/allowed-signers" \
   -s "$sshsig_tmp/release.tar.sig" <"$sshsig_tmp/release.tar" >/dev/null 2>&1 \
   || fail "streamed SSH signature cannot be verified"
+
+# Run the real planning step against a throwaway repository: every path that triggers the
+# workflow must lead to a release, and an already released commit must finish without one.
+awk '
+  $0 == "      - name: Read current release and plan rebuild" { in_step=1; next }
+  in_step && $0 ~ /^      - name:/ { exit }
+  in_step && $0 == "        run: |" { in_run=1; next }
+  in_run { sub(/^          /, ""); print }
+' "$release" >"$plan_tmp/plan.sh"
+test -s "$plan_tmp/plan.sh" || fail "plan step not found"
+if grep -Fq '${{' "$plan_tmp/plan.sh"; then fail "plan step must read expressions through env"; fi
+plan_repo="$plan_tmp/repo"; mkdir "$plan_repo"
+plan_git() { git -C "$plan_repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+plan_git init -q; plan_git commit -q --allow-empty -m base
+plan_base="$(plan_git rev-parse HEAD)"
+digest="$(printf 'a%.0s' $(seq 1 64))"
+plan_case() {
+  local label="$1" event="$2" rebuild="$3" path="$4" want="$5" current
+  plan_git checkout -q --detach "$plan_base"
+  if [[ -n "$path" ]]; then
+    mkdir -p "$plan_repo/$(dirname "$path")"; echo changed >"$plan_repo/$path"
+    plan_git add -A; plan_git commit -q -m change
+  fi
+  current="{\"release_id\":\"r-1-1-$plan_base\",\"bundle_sha256\":\"$digest\",\"backend_sha\":\"$plan_base\",\"images\":{\"app_main\":\"docker.io/songchih/ieum-app-main@sha256:$digest\",\"app_ai\":\"docker.io/songchih/ieum-app-ai@sha256:$digest\"}}"
+  : >"$plan_tmp/output"
+  (cd "$plan_repo" && CURRENT_JSON="$current" MANUAL_REBUILD="$rebuild" EVENT_NAME="$event" \
+    GITHUB_SHA="$(plan_git rev-parse HEAD)" GITHUB_OUTPUT="$plan_tmp/output" bash -e "$plan_tmp/plan.sh" >/dev/null) \
+    || fail "plan step failed: $label"
+  got="$(for key in release_needed rebuild_main rebuild_ai; do sed -n "s/^$key=//p" "$plan_tmp/output"; done | paste -sd, -)"
+  [[ "$got" == "$want" ]] || fail "plan for $label: expected $want, got $got"
+}
+plan_case "app-main change" push auto app-main/src/A.java true,true,false
+plan_case "app-ai change" push auto app-ai/src/A.java true,false,true
+plan_case "common change" push auto common/src/A.java true,true,true
+plan_case "build file change" push auto build.gradle.kts true,true,true
+plan_case "deployment change" push auto deploy/onprem/compose.yml true,false,false
+plan_case "already released" push auto "" false
+plan_case "frontend update" repository_dispatch auto "" true,true,false
+plan_case "manual both" workflow_dispatch both "" true,true,true
+plan_case "manual redeploy" workflow_dispatch redeploy "" true,false,false
+grep -Fq "if: needs.build-sign.outputs.release_needed == 'true'" <<<"$apply" || fail "apply must be skipped without a release"
 echo "Workflow transition contract passed."
