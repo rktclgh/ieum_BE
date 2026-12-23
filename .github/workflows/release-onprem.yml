@@ -260,11 +260,12 @@ jobs:
           elif [[ "$MANUAL_REBUILD" == app-main ]]; then main=true; release_needed=true
           elif [[ "$MANUAL_REBUILD" == app-ai ]]; then ai=true; release_needed=true
           elif [[ "$MANUAL_REBUILD" == auto ]]; then
+            changed_paths="$(git diff --name-only "$current_backend" "$GITHUB_SHA")"
             while IFS= read -r path; do
               case "$path" in app-main/**|common/**|build.gradle.kts|settings.gradle.kts|gradle/**|gradlew|.dockerignore|deploy/app-main/**) main=true;; esac
               case "$path" in app-ai/**|common/**|build.gradle.kts|settings.gradle.kts|gradle/**|gradlew|.dockerignore|deploy/app-ai/**) ai=true;; esac
               case "$path" in db/migrations/**|deploy/scripts/apply-admin-dashboard-migrations.sh|deploy/onprem/**|.github/workflows/release-onprem.yml) release_needed=true;; esac
-            done < <(git diff --name-only "$current_backend" "$GITHUB_SHA")
+            done <<<"$changed_paths"
             if [[ "$EVENT_NAME" == repository_dispatch ]]; then main=true; fi
             if [[ "$main" == true || "$ai" == true ]]; then release_needed=true; fi
           elif [[ "$MANUAL_REBUILD" == redeploy ]]; then release_needed=true
