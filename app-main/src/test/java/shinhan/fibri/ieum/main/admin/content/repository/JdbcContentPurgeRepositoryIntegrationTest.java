@@ -4,11 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import shinhan.fibri.ieum.testsupport.CanonicalPostgresContainer;
 import shinhan.fibri.ieum.testsupport.SqlScriptRunner;
 
@@ -76,6 +80,86 @@ class JdbcContentPurgeRepositoryIntegrationTest {
 		assertThat(count("files", "file_id", recentFile)).isEqualTo(1);
 		assertThat(count("meetings", "pin_id", meetingPinId)).isEqualTo(1);
 		assertThat(count("pins", "pin_id", meetingPinId)).isEqualTo(1);
+	}
+
+	@Test
+	void keepsFilesStillReferencedElsewhereAndDoesNotAbortTheChunk() {
+		long attackerId = insertUser("attacker");
+		long victimId = insertUser("victim");
+		UUID victimProfile = UUID.fromString("55555555-5555-5555-5555-555555555555");
+		UUID victimChatImage = UUID.fromString("66666666-6666-6666-6666-666666666666");
+		UUID ownImage = UUID.fromString("77777777-7777-7777-7777-777777777777");
+		insertFile(victimProfile, victimId, "final/victim/profile/original.jpg");
+		insertFile(victimChatImage, victimId, "final/victim/chat/original.jpg");
+		insertFile(ownImage, attackerId, "final/attacker/question/original.jpg");
+		jdbc.update(
+			"UPDATE users SET profile_file_id = :fileId WHERE user_id = :userId",
+			new MapSqlParameterSource("fileId", victimProfile).addValue("userId", victimId)
+		);
+		long liveQuestionId = insertQuestion(victimId, "live", null);
+		insertQuestionChatImageMessage(liveQuestionId, victimId, victimChatImage);
+		long purgedQuestionId = insertQuestion(attackerId, "purged", OffsetDateTime.parse("2026-03-01T00:00:00Z"));
+		linkQuestionImage(purgedQuestionId, ownImage);
+		jdbc.update(
+			"INSERT INTO question_images (question_id, file_id, sort_order) VALUES (:questionId, :fileId, 1)",
+			new MapSqlParameterSource("questionId", purgedQuestionId).addValue("fileId", victimProfile)
+		);
+		insertQuestionChatImageMessage(purgedQuestionId, attackerId, victimChatImage);
+
+		ContentPurgeChunk result = repository.purgeChunk(OffsetDateTime.parse("2026-05-01T00:00:00Z"), 500);
+
+		assertThat(result.purgedCount()).isEqualTo(1);
+		assertThat(result.s3Keys()).containsExactly("final/attacker/question/original.jpg");
+		assertThat(count("questions", "question_id", purgedQuestionId)).isZero();
+		assertThat(count("files", "file_id", ownImage)).isZero();
+		assertThat(count("files", "file_id", victimProfile)).isEqualTo(1);
+		assertThat(count("files", "file_id", victimChatImage)).isEqualTo(1);
+		assertThat(count("messages", "image_file_id", victimChatImage)).isEqualTo(1);
+	}
+
+	@Test
+	void messageCommittedWhileTheFileIsBeingPurgedDoesNotBreakTheCheckConstraint() throws Exception {
+		long userId = insertUser("race");
+		UUID image = UUID.fromString("88888888-8888-8888-8888-888888888888");
+		insertFile(image, userId, "final/race/chat/original.jpg");
+		long liveQuestionId = insertQuestion(userId, "live", null);
+		long purgedQuestionId = insertQuestion(userId, "purged", OffsetDateTime.parse("2026-03-01T00:00:00Z"));
+		linkQuestionImage(purgedQuestionId, image);
+		TransactionTemplate transaction = new TransactionTemplate(
+			new DataSourceTransactionManager(jdbc.getJdbcTemplate().getDataSource())
+		);
+
+		CompletableFuture<ContentPurgeChunk> purge = transaction.execute(status -> {
+			insertQuestionChatImageMessage(liveQuestionId, userId, image);
+			CompletableFuture<ContentPurgeChunk> running = CompletableFuture.supplyAsync(() -> transaction.execute(
+				purgeStatus -> repository.purgeChunk(OffsetDateTime.parse("2026-05-01T00:00:00Z"), 500)
+			));
+			awaitBlockedBackend();
+			return running;
+		});
+
+		assertThat(purge.get(10, TimeUnit.SECONDS).s3Keys()).isEmpty();
+		assertThat(count("questions", "question_id", purgedQuestionId)).isZero();
+		assertThat(count("messages", "image_file_id", image)).isEqualTo(1);
+	}
+
+	private void awaitBlockedBackend() {
+		NamedParameterJdbcTemplate observer = new NamedParameterJdbcTemplate(
+			CanonicalPostgresContainer.dataSource("postgres")
+		);
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (System.nanoTime() < deadline) {
+			Long waiting = observer.queryForObject(
+				"SELECT count(*) FROM pg_stat_activity WHERE datname = :database AND wait_event_type = 'Lock'",
+				new MapSqlParameterSource("database", DATABASE),
+				Long.class
+			);
+			if (waiting != null && waiting > 0) {
+				return;
+			}
+			Thread.onSpinWait();
+		}
+		throw new AssertionError("purge never waited for the file row lock");
 	}
 
 	@Test

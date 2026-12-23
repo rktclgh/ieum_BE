@@ -6,11 +6,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -23,6 +26,7 @@ import shinhan.fibri.ieum.common.auth.repository.UserRepository;
 import shinhan.fibri.ieum.main.auth.dto.LoginRequest;
 import shinhan.fibri.ieum.main.auth.exception.EmailNotVerifiedException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidCredentialsException;
+import shinhan.fibri.ieum.main.auth.exception.LoginRateLimitedException;
 import shinhan.fibri.ieum.main.auth.exception.SuspendedUserException;
 import shinhan.fibri.ieum.main.auth.repository.LoginLogRepository;
 import shinhan.fibri.ieum.main.auth.session.AccessTokenIssuer;
@@ -35,6 +39,28 @@ import shinhan.fibri.ieum.main.auth.session.Sha256TokenHasher;
 
 class LoginServiceTest {
 
+	private static final String CLIENT_IP = "203.0.113.10";
+
+	private final LoginAttemptLimiter limiter = mock(LoginAttemptLimiter.class);
+
+	@BeforeEach
+	void allowAttempts() {
+		when(limiter.tryAcquire("user@example.com", CLIENT_IP)).thenReturn(true);
+	}
+
+	@Test
+	void rateLimitedLoginIsRejectedBeforeLookupSoKnownAndUnknownEmailsLookAlike() {
+		UserRepository userRepository = mock(UserRepository.class);
+		PasswordHasher passwordHasher = mock(PasswordHasher.class);
+		LoginService service = service(userRepository, passwordHasher);
+		when(limiter.tryAcquire("user@example.com", CLIENT_IP)).thenReturn(false);
+
+		assertThatThrownBy(() -> service.login(new LoginRequest(" USER@example.COM ", "Passw@rd123"), CLIENT_IP))
+			.isInstanceOf(LoginRateLimitedException.class);
+
+		verifyNoInteractions(userRepository, passwordHasher);
+	}
+
 	@Test
 	void loginThrowsInvalidCredentialsWhenEmailDoesNotExist() {
 		UserRepository userRepository = mock(UserRepository.class);
@@ -43,7 +69,7 @@ class LoginServiceTest {
 		when(userRepository.findByEmailAndProviderAndDeletedAtIsNull("user@example.com", AuthProvider.email))
 			.thenReturn(Optional.empty());
 
-		assertThatThrownBy(() -> service.login(new LoginRequest(" USER@example.COM ", "Passw@rd123")))
+		assertThatThrownBy(() -> service.login(new LoginRequest(" USER@example.COM ", "Passw@rd123"), CLIENT_IP))
 			.isInstanceOf(InvalidCredentialsException.class);
 		verify(passwordHasher).matches(eq("Passw@rd123"), anyString());
 	}
@@ -58,8 +84,9 @@ class LoginServiceTest {
 			.thenReturn(Optional.of(user));
 		when(passwordHasher.matches("wrong-password", "hashed-password")).thenReturn(false);
 
-		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "wrong-password")))
+		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "wrong-password"), CLIENT_IP))
 			.isInstanceOf(InvalidCredentialsException.class);
+		verify(limiter, never()).releaseSuccessful(any(), any());
 	}
 
 	@Test
@@ -73,7 +100,7 @@ class LoginServiceTest {
 			.thenReturn(Optional.of(user));
 		when(passwordHasher.matches("Passw@rd123", "hashed-password")).thenReturn(true);
 
-		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "Passw@rd123")))
+		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "Passw@rd123"), CLIENT_IP))
 			.isInstanceOf(EmailNotVerifiedException.class);
 	}
 
@@ -88,7 +115,7 @@ class LoginServiceTest {
 			.thenReturn(Optional.of(user));
 		when(passwordHasher.matches("Passw@rd123", "hashed-password")).thenReturn(true);
 
-		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "Passw@rd123")))
+		assertThatThrownBy(() -> service.login(new LoginRequest("user@example.com", "Passw@rd123"), CLIENT_IP))
 			.isInstanceOf(SuspendedUserException.class);
 	}
 
@@ -103,14 +130,15 @@ class LoginServiceTest {
 			userRepository,
 			passwordHasher,
 			loginLogRepository,
-			sessionIssuer
+			sessionIssuer,
+			limiter
 		);
 		when(userRepository.findByEmailAndProviderAndDeletedAtIsNull("user@example.com", AuthProvider.email))
 			.thenReturn(Optional.of(user));
 		when(passwordHasher.matches("Passw@rd123", "hashed-password")).thenReturn(true);
 		when(sessionIssuer.issue(user)).thenReturn(new IssuedAuthSession("access-token", "refresh-token", "csrf-token"));
 
-		LoginResult result = service.login(new LoginRequest("user@example.com", "Passw@rd123"));
+		LoginResult result = service.login(new LoginRequest("user@example.com", "Passw@rd123"), CLIENT_IP);
 
 		assertThat(result.response().userId()).isEqualTo(42L);
 		assertThat(result.response().role()).isEqualTo(UserRole.user);
@@ -119,6 +147,7 @@ class LoginServiceTest {
 		assertThat(result.refreshToken()).isEqualTo("refresh-token");
 		assertThat(result.csrfToken()).isEqualTo("csrf-token");
 		verify(loginLogRepository).save(any());
+		verify(limiter).releaseSuccessful("user@example.com", CLIENT_IP);
 		verify(sessionIssuer).issue(user);
 	}
 
@@ -138,7 +167,8 @@ class LoginServiceTest {
 			userRepository,
 			passwordHasher,
 			loginLogRepository,
-			sessionIssuer
+			sessionIssuer,
+			limiter
 		);
 		when(userRepository.findByEmailAndProviderAndDeletedAtIsNull("user@example.com", AuthProvider.email))
 			.thenReturn(Optional.of(admin));
@@ -147,7 +177,7 @@ class LoginServiceTest {
 		when(tokenHasher.hash("refresh-token")).thenReturn("refresh-hash");
 		when(accessTokenIssuer.issue(42L, "sid-1", "user@example.com", UserRole.admin)).thenReturn("access-token");
 
-		LoginResult result = service.login(new LoginRequest("user@example.com", "Passw@rd123"));
+		LoginResult result = service.login(new LoginRequest("user@example.com", "Passw@rd123"), CLIENT_IP);
 
 		assertThat(result.response().role()).isEqualTo(UserRole.admin);
 		ArgumentCaptor<AuthSession> sessionCaptor = ArgumentCaptor.forClass(AuthSession.class);
@@ -164,7 +194,8 @@ class LoginServiceTest {
 			userRepository,
 			passwordHasher,
 			mock(LoginLogRepository.class),
-			mock(SessionIssuer.class)
+			mock(SessionIssuer.class),
+			limiter
 		);
 	}
 

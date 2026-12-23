@@ -22,6 +22,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class EmailVerificationServiceTest {
@@ -46,12 +47,14 @@ class EmailVerificationServiceTest {
 		);
 		when(codeGenerator.generate()).thenReturn("123456");
 		when(codeHasher.hash("user@example.com", "123456")).thenReturn("hashed-code");
+		when(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).thenReturn(true);
 		when(rateLimiter.tryConsumeSignupSend("user@example.com")).thenReturn(true);
 		when(mailSender.sendSignupCode("user@example.com", "123456", 180))
 			.thenReturn(CompletableFuture.completedFuture(null));
 
 		SendEmailVerificationResponse response = service.sendSignupCode(
-			new SendEmailVerificationRequest(" USER@example.COM ")
+			new SendEmailVerificationRequest(" USER@example.COM "),
+			"203.0.113.10"
 		);
 
 		assertThat(response.expiresInSeconds()).isEqualTo(180);
@@ -81,7 +84,8 @@ class EmailVerificationServiceTest {
 			.thenReturn(true);
 
 		assertThatThrownBy(() -> service.sendSignupCode(
-			new SendEmailVerificationRequest(" USER@example.COM ")
+			new SendEmailVerificationRequest(" USER@example.COM "),
+			"203.0.113.10"
 		)).isInstanceOf(EmailTakenException.class);
 
 		verify(rateLimiter, never()).tryConsumeSignupSend("user@example.com");
@@ -108,15 +112,41 @@ class EmailVerificationServiceTest {
 			userRepository,
 			rateLimiter
 		);
+		when(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).thenReturn(true);
 		when(rateLimiter.tryConsumeSignupSend("user@example.com")).thenReturn(false);
 
 		assertThatThrownBy(() -> service.sendSignupCode(
-			new SendEmailVerificationRequest(" USER@example.COM ")
+			new SendEmailVerificationRequest(" USER@example.COM "),
+			"203.0.113.10"
 		)).isInstanceOf(EmailCodeRateLimitedException.class);
 
 		verify(codeGenerator, never()).generate();
 		verify(codeStore, never()).saveSignupCode("user@example.com", "hashed-code", Duration.ofSeconds(180));
 		verify(mailSender, never()).sendSignupCode("user@example.com", "123456", 180);
+	}
+
+	@Test
+	void sendSignupCodeRejectsIpOverItsCapWithoutConsumingTheVictimEmailQuota() {
+		VerificationMailSender mailSender = mock(VerificationMailSender.class);
+		EmailVerificationRateLimiter rateLimiter = mock(EmailVerificationRateLimiter.class);
+		EmailVerificationService service = new EmailVerificationService(
+			mock(EmailVerificationCodeStore.class),
+			mailSender,
+			mock(VerificationCodeGenerator.class),
+			mock(VerificationCodeHasher.class),
+			mock(EmailVerificationTokenGenerator.class),
+			mock(UserRepository.class),
+			rateLimiter
+		);
+		when(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).thenReturn(false);
+
+		assertThatThrownBy(() -> service.sendSignupCode(
+			new SendEmailVerificationRequest("victim@example.com"),
+			"203.0.113.10"
+		)).isInstanceOf(EmailCodeRateLimitedException.class);
+
+		verify(rateLimiter, never()).tryConsumeSignupSend("victim@example.com");
+		verifyNoInteractions(mailSender);
 	}
 
 	@Test
@@ -139,12 +169,14 @@ class EmailVerificationServiceTest {
 		);
 		when(codeGenerator.generate()).thenReturn("123456");
 		when(codeHasher.hash("user@example.com", "123456")).thenReturn("hashed-code");
+		when(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).thenReturn(true);
 		when(rateLimiter.tryConsumeSignupSend("user@example.com")).thenReturn(true);
 		when(mailSender.sendSignupCode("user@example.com", "123456", 180))
 			.thenReturn(CompletableFuture.failedFuture(new RuntimeException("smtp auth failed")));
 
 		SendEmailVerificationResponse response = service.sendSignupCode(
-			new SendEmailVerificationRequest(" USER@example.COM ")
+			new SendEmailVerificationRequest(" USER@example.COM "),
+			"203.0.113.10"
 		);
 
 		assertThat(response.expiresInSeconds()).isEqualTo(180);
@@ -172,13 +204,15 @@ class EmailVerificationServiceTest {
 		);
 		when(codeGenerator.generate()).thenReturn("123456");
 		when(codeHasher.hash("user@example.com", "123456")).thenReturn("hashed-code");
+		when(rateLimiter.tryConsumeSignupSendFromIp("203.0.113.10")).thenReturn(true);
 		when(rateLimiter.tryConsumeSignupSend("user@example.com")).thenReturn(true);
 		doThrow(new RuntimeException("mail executor rejected"))
 			.when(mailSender)
 			.sendSignupCode("user@example.com", "123456", 180);
 
 		assertThatThrownBy(() -> service.sendSignupCode(
-			new SendEmailVerificationRequest(" USER@example.COM ")
+			new SendEmailVerificationRequest(" USER@example.COM "),
+			"203.0.113.10"
 		)).isInstanceOf(EmailDeliveryFailedException.class);
 
 		verify(codeStore).saveSignupCode("user@example.com", "hashed-code", Duration.ofSeconds(180));

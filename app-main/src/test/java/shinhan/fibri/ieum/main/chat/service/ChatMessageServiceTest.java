@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
@@ -32,11 +33,15 @@ import shinhan.fibri.ieum.common.chat.domain.MessageType;
 import shinhan.fibri.ieum.common.chat.domain.RoomType;
 import shinhan.fibri.ieum.common.chat.repository.ChatMemberRepository;
 import shinhan.fibri.ieum.common.chat.repository.MessageRepository;
+import shinhan.fibri.ieum.common.file.domain.File;
+import shinhan.fibri.ieum.common.file.repository.FileRepository;
 import shinhan.fibri.ieum.main.chat.dto.ChatMessageResponse;
 import shinhan.fibri.ieum.main.chat.dto.ChatReplyPreview;
 import shinhan.fibri.ieum.main.chat.dto.SendChatMessageRequest;
+import shinhan.fibri.ieum.main.chat.exception.BlockedChatException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatMessageException;
 import shinhan.fibri.ieum.main.chat.exception.NotRoomMemberException;
+import shinhan.fibri.ieum.main.friend.service.FriendService;
 
 class ChatMessageServiceTest {
 
@@ -45,12 +50,16 @@ class ChatMessageServiceTest {
 	private final RoomEventPublisher roomEventPublisher = org.mockito.Mockito.mock(RoomEventPublisher.class);
 	private final ChatNotificationPublisher chatNotificationPublisher = org.mockito.Mockito.mock(ChatNotificationPublisher.class);
 	private final ChatRoomListChangeEmitter chatRoomListChangeEmitter = org.mockito.Mockito.mock(ChatRoomListChangeEmitter.class);
+	private final FileRepository fileRepository = org.mockito.Mockito.mock(FileRepository.class);
+	private final FriendService friendService = org.mockito.Mockito.mock(FriendService.class);
 	private final ChatMessageService service = new ChatMessageService(
 		chatMemberRepository,
 		messageRepository,
 		roomEventPublisher,
 		chatNotificationPublisher,
-		chatRoomListChangeEmitter
+		chatRoomListChangeEmitter,
+		fileRepository,
+		friendService
 	);
 
 	@Test
@@ -130,6 +139,8 @@ class ChatMessageServiceTest {
 		);
 		setField(target, "id", 400L);
 		UUID replyImageFileId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+		when(fileRepository.findByFileIdAndUploaderId(replyImageFileId, 42L))
+			.thenReturn(Optional.of(uploadedFile(replyImageFileId, 42L)));
 		when(chatMemberRepository.findActiveByRoomIdAndUserId(100L, 42L)).thenReturn(Optional.of(member));
 		when(messageRepository.findReplyTargetById(400L)).thenReturn(Optional.of(target));
 		when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> {
@@ -455,6 +466,72 @@ class ChatMessageServiceTest {
 	}
 
 	@Test
+	void sendRejectsImageOwnedByAnotherUserBeforeAnySideEffect() {
+		ChatRoom room = room(ChatRoom.direct(42L, 77L), 100L);
+		ChatMember member = ChatMember.join(room, user(42L, "me@example.com", "me"));
+		UUID victimFileId = UUID.fromString("33333333-3333-3333-3333-333333333333");
+		when(chatMemberRepository.findActiveByRoomIdAndUserId(100L, 42L)).thenReturn(Optional.of(member));
+		when(fileRepository.findByFileIdAndUploaderId(victimFileId, 42L)).thenReturn(Optional.empty());
+
+		assertThatThrownBy(() -> service.send(principal(42L), 100L, new SendChatMessageRequest(null, victimFileId)))
+			.isInstanceOf(InvalidChatMessageException.class);
+
+		verify(messageRepository, never()).save(any(Message.class));
+		verify(chatMemberRepository, never()).restoreLeftMembersByRoomIdExceptSender(any(), any());
+		verifyNoInteractions(chatRoomListChangeEmitter, roomEventPublisher, chatNotificationPublisher);
+	}
+
+	@Test
+	void sendRejectsOwnImageWhoseUploadIsNotCompleted() {
+		ChatRoom room = room(ChatRoom.group(7L), 100L);
+		ChatMember member = ChatMember.join(room, user(42L, "me@example.com", "me"));
+		UUID pendingFileId = UUID.fromString("44444444-4444-4444-4444-444444444444");
+		when(chatMemberRepository.findActiveByRoomIdAndUserId(100L, 42L)).thenReturn(Optional.of(member));
+		when(fileRepository.findByFileIdAndUploaderId(pendingFileId, 42L))
+			.thenReturn(Optional.of(File.pending(pendingFileId, 42L, "tmp/42/chat/original.jpg", "image/jpeg", 10L)));
+
+		assertThatThrownBy(() -> service.send(principal(42L), 100L, new SendChatMessageRequest(null, pendingFileId)))
+			.isInstanceOf(InvalidChatMessageException.class);
+
+		verify(messageRepository, never()).save(any(Message.class));
+	}
+
+	@Test
+	void sendRejectsBlockedCounterpartBeforeRestoringLeftMembers() {
+		for (ChatRoom blockedRoom : List.of(ChatRoom.direct(42L, 77L), ChatRoom.question(9L, 42L, 77L))) {
+			ChatRoom room = room(blockedRoom, 100L);
+			ChatMember member = ChatMember.join(room, user(42L, "me@example.com", "me"));
+			when(chatMemberRepository.findActiveByRoomIdAndUserId(100L, 42L)).thenReturn(Optional.of(member));
+			when(chatMemberRepository.findOtherMemberUserIdsIncludingLeft(100L, 42L)).thenReturn(List.of(77L));
+			when(friendService.hasBlockBetween(42L, 77L)).thenReturn(true);
+
+			assertThatThrownBy(() -> service.send(principal(42L), 100L, new SendChatMessageRequest("hello", null)))
+				.isInstanceOf(BlockedChatException.class);
+		}
+
+		verify(chatMemberRepository, never()).restoreLeftMembersByRoomIdExceptSender(any(), any());
+		verify(messageRepository, never()).save(any(Message.class));
+		verifyNoInteractions(chatRoomListChangeEmitter, roomEventPublisher, chatNotificationPublisher);
+	}
+
+	@Test
+	void sendDoesNotCheckBlocksInGroupRooms() {
+		ChatRoom room = room(ChatRoom.group(7L), 100L);
+		ChatMember member = ChatMember.join(room, user(42L, "me@example.com", "me"));
+		when(chatMemberRepository.findActiveByRoomIdAndUserId(100L, 42L)).thenReturn(Optional.of(member));
+		when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> {
+			Message message = invocation.getArgument(0);
+			setField(message, "id", 501L);
+			return message;
+		});
+
+		assertThat(service.send(principal(42L), 100L, new SendChatMessageRequest("hello", null)).messageId())
+			.isEqualTo(501L);
+
+		verifyNoInteractions(friendService);
+	}
+
+	@Test
 	void sendRejectsTooLongContent() {
 		String content = "a".repeat(2001);
 
@@ -482,6 +559,12 @@ class ChatMessageServiceTest {
 			setField(message, "id", 501L);
 			return message;
 		});
+	}
+
+	private File uploadedFile(UUID fileId, Long uploaderId) {
+		File file = File.pending(fileId, uploaderId, "final/" + uploaderId + "/chat/" + fileId + "/original.jpg", "image/jpeg", 10L);
+		file.markUploaded(OffsetDateTime.parse("2026-07-16T09:00:00+09:00"), "image/jpeg", 10L);
+		return file;
 	}
 
 	private AuthenticatedUser principal(Long userId) {

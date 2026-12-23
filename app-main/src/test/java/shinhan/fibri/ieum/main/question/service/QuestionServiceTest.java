@@ -8,6 +8,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
@@ -16,6 +17,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -44,6 +46,7 @@ import shinhan.fibri.ieum.main.question.dto.QuestionDetailResponse;
 import shinhan.fibri.ieum.main.question.exception.InvalidQuestionRequestException;
 import shinhan.fibri.ieum.main.question.exception.QuestionForbiddenException;
 import shinhan.fibri.ieum.main.question.exception.QuestionNotFoundException;
+import shinhan.fibri.ieum.main.question.exception.QuestionRateLimitedException;
 import shinhan.fibri.ieum.main.question.repository.AnswerItemProjection;
 import shinhan.fibri.ieum.main.question.repository.MyQuestionItemProjection;
 import shinhan.fibri.ieum.main.question.repository.QuestionDetailProjection;
@@ -68,6 +71,7 @@ class QuestionServiceTest {
 		pinWriter,
 		questionAnswerTicketWriter
 	);
+	private final QuestionRateLimiter questionRateLimiter = mock(QuestionRateLimiter.class);
 	private final QuestionService service = new QuestionService(
 		questionRepository,
 		questionImageRepository,
@@ -78,8 +82,27 @@ class QuestionServiceTest {
 		questionAnswerTicketWriter,
 		aiJobOutboxWriter,
 		eventPublisher,
-		questionDeletionExecutor
+		questionDeletionExecutor,
+		questionRateLimiter
 	);
+
+	@BeforeEach
+	void allowRequests() {
+		when(questionRateLimiter.tryAcquireCreation(42L)).thenReturn(true);
+		when(questionRateLimiter.tryAcquireRegeneration(42L)).thenReturn(true);
+	}
+
+	@Test
+	void createOverTheLimitIsRejectedBeforeAnyWrite() {
+		when(userRepository.findByIdAndDeletedAtIsNull(42L)).thenReturn(Optional.of(user(null)));
+		when(questionRateLimiter.tryAcquireCreation(42L)).thenReturn(false);
+
+		assertThatThrownBy(() -> service.create(principal(), new QuestionCreateRequest(
+			"title", "content", new LocationSnapshot(37.4979, 127.0276, "서울특별시 강남구", "", "강남역"), List.of()
+		))).isInstanceOf(QuestionRateLimitedException.class);
+
+		verifyNoInteractions(pinWriter, questionAnswerTicketWriter, aiJobOutboxWriter, eventPublisher);
+	}
 
 	@Test
 	void createValidatesImagesCreatesPinQuestionAndImageLinksInOrder() {
@@ -428,10 +451,29 @@ class QuestionServiceTest {
 
 		assertThat(question.getTitle()).isEqualTo("new title");
 		verify(questionAnswerTicketWriter).requestRegeneration(200L);
+		verify(questionRateLimiter, never()).tryAcquireRegeneration(any());
 		verify(aiJobOutboxWriter, never()).enqueueQuestionAnswerDispatch(any(), any());
 		verify(eventPublisher, never()).publishEvent(
 			any(shinhan.fibri.ieum.main.ai.question.dispatch.QuestionAnswerRegenerationRequestedEvent.class)
 		);
+	}
+
+	@Test
+	void updateOverTheRegenerationLimitFailsSoTheReArmRollsBack() {
+		when(questionRepository.findDetailByQuestionId(200L)).thenReturn(Optional.of(
+			new DetailProjection(200L, "old title", "old content", false, 42L, "nickname", null)
+		));
+		when(questionAnswerTicketWriter.requestRegeneration(200L)).thenReturn(true);
+		when(questionRateLimiter.tryAcquireRegeneration(42L)).thenReturn(false);
+
+		assertThatThrownBy(() -> service.update(
+			principal(),
+			200L,
+			new shinhan.fibri.ieum.main.question.dto.QuestionUpdateRequest("new title", "new content", List.of())
+		)).isInstanceOf(QuestionRateLimitedException.class);
+
+		verify(questionRepository, never()).findByIdForUpdate(any());
+		verifyNoInteractions(aiJobOutboxWriter, eventPublisher);
 	}
 
 	@Test

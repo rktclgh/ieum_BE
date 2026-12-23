@@ -15,6 +15,7 @@ import shinhan.fibri.ieum.main.auth.dto.LoginRequest;
 import shinhan.fibri.ieum.main.auth.dto.LoginResponse;
 import shinhan.fibri.ieum.main.auth.exception.EmailNotVerifiedException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidCredentialsException;
+import shinhan.fibri.ieum.main.auth.exception.LoginRateLimitedException;
 import shinhan.fibri.ieum.main.auth.exception.SuspendedUserException;
 import shinhan.fibri.ieum.main.auth.repository.LoginLogRepository;
 import shinhan.fibri.ieum.main.auth.session.IssuedAuthSession;
@@ -32,10 +33,16 @@ public class LoginService {
 	private final PasswordHasher passwordHasher;
 	private final LoginLogRepository loginLogRepository;
 	private final SessionIssuer sessionIssuer;
+	private final LoginAttemptLimiter loginAttemptLimiter;
 
 	@Transactional
-	public LoginResult login(LoginRequest request) {
+	public LoginResult login(LoginRequest request, String clientIp) {
 		String email = AuthEmailNormalizer.normalize(request.email());
+		// 가입 여부와 무관하게 같은 응답을 주도록 사용자 조회보다 먼저 판정한다.
+		if (!loginAttemptLimiter.tryAcquire(email, clientIp)) {
+			log.warn("Email login blocked (rate limited): email={}", email);
+			throw new LoginRateLimitedException();
+		}
 		User user = userRepository.findByEmailAndProviderAndDeletedAtIsNull(email, AuthProvider.email)
 			.orElse(null);
 		if (user == null) {
@@ -47,6 +54,7 @@ public class LoginService {
 			log.warn("Email login failed (wrong password): userId={} email={}", user.getId(), email);
 			throw new InvalidCredentialsException();
 		}
+		loginAttemptLimiter.releaseSuccessful(email, clientIp);
 		if (!user.isEmailVerified()) {
 			log.warn("Email login blocked (email not verified): userId={} email={}", user.getId(), email);
 			throw new EmailNotVerifiedException();

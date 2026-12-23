@@ -25,6 +25,7 @@ import shinhan.fibri.ieum.main.report.domain.Report;
 import shinhan.fibri.ieum.main.report.domain.ReportContextSnapshot;
 import shinhan.fibri.ieum.main.report.domain.ReportReason;
 import shinhan.fibri.ieum.main.report.dto.CreateReportResponse;
+import shinhan.fibri.ieum.main.report.exception.ReportRateLimitedException;
 import shinhan.fibri.ieum.main.report.repository.ReportRepository;
 import shinhan.fibri.ieum.main.user.exception.UserNotFoundException;
 
@@ -37,6 +38,7 @@ public class MeetingScheduleReportService {
 	private final UserRepository userRepository;
 	private final ReportRepository reportRepository;
 	private final ReportContextSnapshotFactory snapshotFactory;
+	private final ReportRateLimiter reportRateLimiter;
 
 	public MeetingScheduleReportService(
 		MeetingRepository meetingRepository,
@@ -44,7 +46,8 @@ public class MeetingScheduleReportService {
 		MeetingParticipantRepository participantRepository,
 		UserRepository userRepository,
 		ReportRepository reportRepository,
-		ReportContextSnapshotFactory snapshotFactory
+		ReportContextSnapshotFactory snapshotFactory,
+		ReportRateLimiter reportRateLimiter
 	) {
 		this.meetingRepository = meetingRepository;
 		this.scheduleRepository = scheduleRepository;
@@ -52,6 +55,7 @@ public class MeetingScheduleReportService {
 		this.userRepository = userRepository;
 		this.reportRepository = reportRepository;
 		this.snapshotFactory = snapshotFactory;
+		this.reportRateLimiter = reportRateLimiter;
 	}
 
 	@Transactional
@@ -79,6 +83,9 @@ public class MeetingScheduleReportService {
 		}
 		User reporter = userRepository.findByIdAndDeletedAtIsNull(principal.userId())
 			.orElseThrow(UserNotFoundException::new);
+		if (!reportRateLimiter.tryAcquire(principal.userId())) {
+			throw new ReportRateLimitedException();
+		}
 		User owner = userRepository.getReferenceById(ownerId);
 		ReportContextSnapshot snapshot = snapshotFactory.createSchedule(schedule);
 		Report report = reportRepository.save(Report.scheduleReport(reporter, schedule, owner, reason, detail, snapshot));

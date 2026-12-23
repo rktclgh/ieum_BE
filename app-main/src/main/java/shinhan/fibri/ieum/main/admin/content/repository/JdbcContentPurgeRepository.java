@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import shinhan.fibri.ieum.main.file.repository.UnreferencedFileDeleter;
 
 @Repository
 @RequiredArgsConstructor
@@ -50,9 +51,9 @@ public class JdbcContentPurgeRepository implements ContentPurgeRepository {
 		int answerDeletes = deleteByQuestionIds("DELETE FROM answers WHERE question_id IN (:questionIds)", params);
 		int questionDeletes = deleteByQuestionIds("DELETE FROM questions WHERE question_id IN (:questionIds)", params);
 		int pinDeletes = deleteByIds("DELETE FROM pins WHERE pin_id IN (:ids)", pinIds);
-		int fileDeletes = deleteFiles(files);
+		List<String> deletedS3Keys = deleteUnreferencedFiles(files);
 		log.info(
-			"Content purge DB deletes completed. questions={}, pins={}, answers={}, answerImages={}, questionImages={}, knowledgeSources={}, knowledgeChunks={}, knowledgeRelations={}, aiTasks={}, files={}",
+			"Content purge DB deletes completed. questions={}, pins={}, answers={}, answerImages={}, questionImages={}, knowledgeSources={}, knowledgeChunks={}, knowledgeRelations={}, aiTasks={}, files={}, retainedFiles={}",
 			questionDeletes,
 			pinDeletes,
 			answerDeletes,
@@ -62,10 +63,11 @@ public class JdbcContentPurgeRepository implements ContentPurgeRepository {
 			knowledgeDeletes.chunks(),
 			knowledgeDeletes.relations(),
 			aiTaskDeletes,
-			fileDeletes
+			deletedS3Keys.size(),
+			files.size() - deletedS3Keys.size()
 		);
 
-		return new ContentPurgeChunk(targets.size(), files.stream().map(FileRow::s3Key).toList());
+		return new ContentPurgeChunk(targets.size(), deletedS3Keys);
 	}
 
 	private List<TargetRow> selectTargets(OffsetDateTime cutoff, int limit) {
@@ -152,9 +154,8 @@ public class JdbcContentPurgeRepository implements ContentPurgeRepository {
 		return 0;
 	}
 
-	private int deleteFiles(List<FileRow> files) {
-		List<UUID> fileIds = files.stream().map(FileRow::fileId).toList();
-		return deleteByIds("DELETE FROM files WHERE file_id IN (:ids)", fileIds);
+	private List<String> deleteUnreferencedFiles(List<FileRow> files) {
+		return new UnreferencedFileDeleter(jdbc).delete(files.stream().map(FileRow::fileId).toList());
 	}
 
 	private record TargetRow(Long questionId, Long pinId) {

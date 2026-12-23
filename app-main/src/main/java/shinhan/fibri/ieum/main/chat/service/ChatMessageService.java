@@ -17,10 +17,14 @@ import shinhan.fibri.ieum.common.chat.domain.MessageType;
 import shinhan.fibri.ieum.common.chat.domain.RoomType;
 import shinhan.fibri.ieum.common.chat.repository.ChatMemberRepository;
 import shinhan.fibri.ieum.common.chat.repository.MessageRepository;
+import shinhan.fibri.ieum.common.file.domain.File;
+import shinhan.fibri.ieum.common.file.repository.FileRepository;
 import shinhan.fibri.ieum.main.chat.dto.ChatMessageResponse;
 import shinhan.fibri.ieum.main.chat.dto.SendChatMessageRequest;
+import shinhan.fibri.ieum.main.chat.exception.BlockedChatException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatMessageException;
 import shinhan.fibri.ieum.main.chat.exception.NotRoomMemberException;
+import shinhan.fibri.ieum.main.friend.service.FriendService;
 
 @Service
 @RequiredArgsConstructor
@@ -34,6 +38,8 @@ public class ChatMessageService {
 	private final RoomEventPublisher roomEventPublisher;
 	private final ChatNotificationPublisher chatNotificationPublisher;
 	private final ChatRoomListChangeEmitter chatRoomListChangeEmitter;
+	private final FileRepository fileRepository;
+	private final FriendService friendService;
 
 	@Transactional
 	public ChatMessageResponse send(AuthenticatedUser principal, Long roomId, SendChatMessageRequest request) {
@@ -41,6 +47,8 @@ public class ChatMessageService {
 		ChatMember member = chatMemberRepository.findActiveByRoomIdAndUserId(roomId, principal.userId())
 			.orElseThrow(NotRoomMemberException::new);
 		Message replyTo = findReplyTarget(member, request.replyToMessageId());
+		validateImageOwnership(request.imageFileId(), principal.userId());
+		rejectBlockedCounterpart(member, principal.userId());
 		restoreLeftMembersForReopenableRoom(member, principal.userId());
 		Message message = messageRepository.save(toMessage(member, request, replyTo));
 		List<Long> activeUserIds = chatMemberRepository.findActiveUserIdsByRoomId(roomId);
@@ -54,6 +62,30 @@ public class ChatMessageService {
 		);
 		publishAfterCommit(event, activeMembers, pushTrigger);
 		return ChatMessageResponse.from(message, member.getVisibleAfterMessageId());
+	}
+
+	// 남의 fileId를 메시지에 붙이면 이후 정리 작업이 그 파일까지 후보로 수집한다 — 본인이 업로드를 마친 파일만 허용한다.
+	private void validateImageOwnership(UUID imageFileId, Long senderId) {
+		if (imageFileId == null) {
+			return;
+		}
+		fileRepository.findByFileIdAndUploaderId(imageFileId, senderId)
+			.filter(File::isUploaded)
+			.orElseThrow(() -> new InvalidChatMessageException("imageFileId must be an uploaded image owned by the sender"));
+	}
+
+	// 상대가 방을 나간 상태여도 멤버 row는 남으므로, 나간 상대까지 포함해 차단 여부를 확인한다.
+	private void rejectBlockedCounterpart(ChatMember senderMember, Long senderId) {
+		if (senderMember.getRoom().getRoomType() == RoomType.group) {
+			return;
+		}
+		boolean blocked = chatMemberRepository
+			.findOtherMemberUserIdsIncludingLeft(senderMember.getRoom().getId(), senderId)
+			.stream()
+			.anyMatch(counterpartId -> friendService.hasBlockBetween(senderId, counterpartId));
+		if (blocked) {
+			throw new BlockedChatException();
+		}
 	}
 
 	private void restoreLeftMembersForReopenableRoom(ChatMember senderMember, Long senderId) {

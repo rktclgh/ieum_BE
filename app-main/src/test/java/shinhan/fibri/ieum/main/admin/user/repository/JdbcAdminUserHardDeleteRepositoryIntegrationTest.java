@@ -121,6 +121,33 @@ class JdbcAdminUserHardDeleteRepositoryIntegrationTest {
 	}
 
 	@Test
+	void hardDeleteKeepsOtherUsersFilesStillReferencedElsewhere() {
+		long attackerId = insertUser("attacker", "user");
+		long victimId = insertUser("victim", "user");
+		UUID victimProfileId = UUID.fromString("12121212-1212-1212-1212-121212121212");
+		UUID victimChatFileId = UUID.fromString("34343434-3434-3434-3434-343434343434");
+		insertFile(victimProfileId, victimId, "final/victim/profile/original.jpg");
+		insertFile(victimChatFileId, victimId, "final/victim/chat/original.jpg");
+		jdbc.update(
+			"UPDATE users SET profile_file_id = :fileId WHERE user_id = :userId",
+			new MapSqlParameterSource("userId", victimId).addValue("fileId", victimProfileId)
+		);
+		long roomId = insertGroupRoom(insertMeeting(victimId, insertPin(victimId), null));
+		insertImageOnlyMessageInRoom(roomId, victimId, victimChatFileId);
+		insertImageOnlyMessageInRoom(roomId, attackerId, victimProfileId);
+		insertImageOnlyMessageInRoom(roomId, attackerId, victimChatFileId);
+
+		List<String> s3Keys = repository.hardDelete(attackerId);
+
+		assertThat(s3Keys).isEmpty();
+		assertThat(count("users", "user_id", attackerId)).isZero();
+		assertThat(count("files", "file_id", victimProfileId)).isOne();
+		assertThat(count("files", "file_id", victimChatFileId)).isOne();
+		assertThat(count("users", "profile_file_id", victimProfileId)).isOne();
+		assertThat(count("messages", "image_file_id", victimChatFileId)).isOne();
+	}
+
+	@Test
 	void hardDeleteWorksForSoftDeletedUsers() {
 		long userId = insertUser("soft", "user");
 		jdbc.update(

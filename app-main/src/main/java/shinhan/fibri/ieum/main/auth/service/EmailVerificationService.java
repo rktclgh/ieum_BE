@@ -37,12 +37,13 @@ public class EmailVerificationService {
 	private final UserRepository userRepository;
 	private final EmailVerificationRateLimiter rateLimiter;
 
-	public SendEmailVerificationResponse sendSignupCode(SendEmailVerificationRequest request) {
+	public SendEmailVerificationResponse sendSignupCode(SendEmailVerificationRequest request, String clientIp) {
 		String email = AuthEmailNormalizer.normalize(request.email());
 		if (userRepository.existsByEmailAndProviderAndDeletedAtIsNull(email, AuthProvider.email)) {
 			throw new EmailTakenException();
 		}
-		if (!rateLimiter.tryConsumeSignupSend(email)) {
+		// IP 한도를 먼저 본다 — 한도를 넘긴 IP가 남의 이메일 발송 횟수까지 소진하지 못하게 한다.
+		if (!rateLimiter.tryConsumeSignupSendFromIp(clientIp) || !rateLimiter.tryConsumeSignupSend(email)) {
 			throw new EmailCodeRateLimitedException();
 		}
 		String code = codeGenerator.generate();

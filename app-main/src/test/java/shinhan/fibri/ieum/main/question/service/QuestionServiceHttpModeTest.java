@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import shinhan.fibri.ieum.common.auth.domain.UserRole;
@@ -76,6 +77,9 @@ class QuestionServiceHttpModeTest {
 	@Autowired
 	private JdbcTemplate jdbc;
 
+	@MockitoBean
+	private QuestionRateLimiter questionRateLimiter;
+
 	private long authorId;
 
 	@AfterAll
@@ -86,6 +90,7 @@ class QuestionServiceHttpModeTest {
 
 	@BeforeEach
 	void setUp() {
+		org.mockito.Mockito.when(questionRateLimiter.tryAcquireCreation(org.mockito.ArgumentMatchers.any())).thenReturn(true);
 		jdbc.execute("TRUNCATE TABLE users RESTART IDENTITY CASCADE");
 		jdbc.execute("TRUNCATE TABLE ai_job_outbox RESTART IDENTITY CASCADE");
 		authorId = jdbc.queryForObject("""

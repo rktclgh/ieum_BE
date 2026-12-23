@@ -8,6 +8,7 @@ import shinhan.fibri.ieum.common.auth.domain.UserRole;
 import shinhan.fibri.ieum.common.auth.domain.UserStatus;
 import shinhan.fibri.ieum.common.auth.principal.AuthenticatedUser;
 import shinhan.fibri.ieum.main.chat.dto.SendChatMessageRequest;
+import shinhan.fibri.ieum.main.chat.exception.BlockedChatException;
 import shinhan.fibri.ieum.main.chat.exception.ChatRoomNotFoundException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatMessageException;
 import shinhan.fibri.ieum.main.chat.exception.InvalidChatSessionException;
@@ -62,6 +63,13 @@ class ChatWebSocketControllerTest {
 		ChatWebSocketErrorResponse response = controller.handleNotRoomMember(new NotRoomMemberException());
 
 		assertThat(response.code()).isEqualTo("NOT_ROOM_MEMBER");
+	}
+
+	@Test
+	void handleBlockedChatReturnsBlockedError() {
+		ChatWebSocketErrorResponse response = controller.handleBlockedChat(new BlockedChatException());
+
+		assertThat(response).isEqualTo(new ChatWebSocketErrorResponse("BLOCKED", "Chat is blocked", null));
 	}
 
 	@Test

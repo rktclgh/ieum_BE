@@ -13,13 +13,13 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import shinhan.fibri.ieum.common.auth.domain.UserRole;
+import shinhan.fibri.ieum.main.file.repository.UnreferencedFileDeleter;
 
 @Repository
 @RequiredArgsConstructor
 public class JdbcAdminUserHardDeleteRepository implements AdminUserHardDeleteRepository {
 
 	private static final Logger log = LoggerFactory.getLogger(JdbcAdminUserHardDeleteRepository.class);
-	private static final int FILE_DELETE_BATCH_SIZE = 1_000;
 
 	private final NamedParameterJdbcTemplate jdbc;
 
@@ -69,15 +69,16 @@ public class JdbcAdminUserHardDeleteRepository implements AdminUserHardDeleteRep
 		MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
 		int resetQuestions = resetQuestionsResolvedByAcceptedAnswers(userId);
 		int userDeletes = jdbc.update("DELETE FROM users WHERE user_id = :userId", params);
-		int fileDeletes = deleteFiles(files);
+		List<String> deletedS3Keys = deleteUnreferencedFiles(files);
 		log.info(
-			"Admin user hard delete DB deletes completed. userId={}, users={}, files={}, resetQuestions={}",
+			"Admin user hard delete DB deletes completed. userId={}, users={}, files={}, retainedFiles={}, resetQuestions={}",
 			userId,
 			userDeletes,
-			fileDeletes,
+			deletedS3Keys.size(),
+			files.size() - deletedS3Keys.size(),
 			resetQuestions
 		);
-		return files.stream().map(FileRow::s3Key).toList();
+		return deletedS3Keys;
 	}
 
 	private int resetQuestionsResolvedByAcceptedAnswers(Long userId) {
@@ -177,20 +178,8 @@ public class JdbcAdminUserHardDeleteRepository implements AdminUserHardDeleteRep
 		);
 	}
 
-	private int deleteFiles(List<FileRow> files) {
-		List<UUID> fileIds = files.stream().map(FileRow::fileId).toList();
-		if (fileIds.isEmpty()) {
-			return 0;
-		}
-		int deleted = 0;
-		for (int from = 0; from < fileIds.size(); from += FILE_DELETE_BATCH_SIZE) {
-			int to = Math.min(from + FILE_DELETE_BATCH_SIZE, fileIds.size());
-			deleted += jdbc.update(
-				"DELETE FROM files WHERE file_id IN (:fileIds)",
-				new MapSqlParameterSource("fileIds", fileIds.subList(from, to))
-			);
-		}
-		return deleted;
+	private List<String> deleteUnreferencedFiles(List<FileRow> files) {
+		return new UnreferencedFileDeleter(jdbc).delete(files.stream().map(FileRow::fileId).toList());
 	}
 
 	private HardDeleteTarget toTarget(ResultSet rs, int rowNum) throws SQLException {

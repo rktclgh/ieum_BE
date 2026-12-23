@@ -47,7 +47,8 @@ class JdbcAdminUserHardDeleteRepositoryTest {
 
 		ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
 		ArgumentCaptor<SqlParameterSource> paramsCaptor = ArgumentCaptor.forClass(SqlParameterSource.class);
-		org.mockito.Mockito.verify(jdbc, org.mockito.Mockito.times(4)).update(sqlCaptor.capture(), paramsCaptor.capture());
+		org.mockito.Mockito.verify(jdbc, org.mockito.Mockito.times(5))
+			.query(sqlCaptor.capture(), paramsCaptor.capture(), any(RowMapper.class));
 		List<Integer> fileDeleteBatchSizes = IntStream.range(0, sqlCaptor.getAllValues().size())
 			.filter(index -> sqlCaptor.getAllValues().get(index).startsWith("DELETE FROM files"))
 			.mapToObj(index -> (MapSqlParameterSource) paramsCaptor.getAllValues().get(index))

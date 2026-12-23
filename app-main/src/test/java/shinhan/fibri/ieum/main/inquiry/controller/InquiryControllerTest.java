@@ -182,6 +182,23 @@ class InquiryControllerTest {
 	}
 
 	@Test
+	void spoofedForwardedForCannotEvadeSuspendedUserInquiryRateLimit() throws Exception {
+		when(suspendedUserInquiryRateLimiter.tryAcquire("203.0.113.10")).thenReturn(false);
+
+		mockMvc.perform(post("/api/v1/inquiries/suspended-users")
+				.with(request -> {
+					request.setRemoteAddr("203.0.113.10");
+					return request;
+				})
+				.header("X-Forwarded-For", "198.51.100.77")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{"email":"user@example.com","title":"제재 문의","content":"로그인이 안 됩니다."}
+					"""))
+			.andExpect(status().isTooManyRequests());
+	}
+
+	@Test
 	void rateLimitsSuspendedUserInquiryByClientIp() throws Exception {
 		when(suspendedUserInquiryRateLimiter.tryAcquire("203.0.113.10")).thenReturn(false);
 

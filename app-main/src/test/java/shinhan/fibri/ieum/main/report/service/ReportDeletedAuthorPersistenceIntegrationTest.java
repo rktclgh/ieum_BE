@@ -56,6 +56,9 @@ class ReportDeletedAuthorPersistenceIntegrationTest {
 	@MockitoBean
 	private ReportContextSnapshotFactory snapshotFactory;
 
+	@MockitoBean
+	private ReportRateLimiter reportRateLimiter;
+
 	private long reporterId;
 	private long deletedAuthorId;
 	private long answerId;
@@ -68,6 +71,7 @@ class ReportDeletedAuthorPersistenceIntegrationTest {
 
 	@BeforeEach
 	void setUp() {
+		when(reportRateLimiter.tryAcquire(any())).thenReturn(true);
 		jdbc.execute("TRUNCATE TABLE users RESTART IDENTITY CASCADE");
 		reporterId = insertUser("reporter@example.com", "reporter", null);
 		deletedAuthorId = insertUser("deleted@example.com", "deleted", "2026-07-13T10:00:00Z");

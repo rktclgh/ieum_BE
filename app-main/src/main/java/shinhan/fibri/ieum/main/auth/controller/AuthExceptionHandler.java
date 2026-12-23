@@ -21,6 +21,7 @@ import shinhan.fibri.ieum.main.auth.exception.InvalidSignupFieldException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidRefreshTokenException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidSocialSignupTokenException;
 import shinhan.fibri.ieum.main.auth.exception.InvalidSocialTokenException;
+import shinhan.fibri.ieum.main.auth.exception.LoginRateLimitedException;
 import shinhan.fibri.ieum.main.auth.exception.NicknameTakenException;
 import shinhan.fibri.ieum.main.auth.exception.RefreshTokenReusedException;
 import shinhan.fibri.ieum.main.auth.exception.SocialAlreadyRegisteredException;
@@ -79,6 +80,13 @@ public class AuthExceptionHandler {
 	public ResponseEntity<AuthErrorResponse> handleInvalidCredentials(InvalidCredentialsException exception) {
 		return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
 			.body(new AuthErrorResponse("INVALID_CREDENTIALS", exception.getMessage()));
+	}
+
+	@ExceptionHandler(LoginRateLimitedException.class)
+	public ResponseEntity<AuthErrorResponse> handleLoginRateLimited(LoginRateLimitedException exception) {
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+			.header("Retry-After", "300")
+			.body(new AuthErrorResponse("LOGIN_RATE_LIMITED", exception.getMessage()));
 	}
 
 	@ExceptionHandler(EmailNotVerifiedException.class)

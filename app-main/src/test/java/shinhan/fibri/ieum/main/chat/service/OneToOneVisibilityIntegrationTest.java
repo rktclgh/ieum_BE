@@ -3,6 +3,7 @@ package shinhan.fibri.ieum.main.chat.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,8 @@ import shinhan.fibri.ieum.main.chat.dto.ChatCursorPage;
 import shinhan.fibri.ieum.main.chat.dto.ChatMessageResponse;
 import shinhan.fibri.ieum.main.chat.dto.ChatRoomResponse;
 import shinhan.fibri.ieum.main.chat.dto.SendChatMessageRequest;
+import shinhan.fibri.ieum.main.chat.exception.BlockedChatException;
+import shinhan.fibri.ieum.main.chat.exception.InvalidChatMessageException;
 import shinhan.fibri.ieum.main.chat.exception.NotRoomMemberException;
 import shinhan.fibri.ieum.main.friend.service.FriendRequestNotifier;
 import shinhan.fibri.ieum.main.friend.service.FriendService;
@@ -145,6 +148,57 @@ class OneToOneVisibilityIntegrationTest {
 				assertThat(summary.lastMessage().content()).isEqualTo("new-message");
 				assertThat(summary.unreadCount()).isOne();
 			});
+	}
+
+	@Test
+	void blockedUserCannotPullTheBlockerBackIntoTheRoomTheyLeft() {
+		long authorId = insertUser("block-author");
+		long blockerId = insertUser("blocker");
+		long blockedId = insertUser("blocked");
+		long questionId = insertQuestion(authorId, "blocked-question");
+		long roomId = chatService.createQuestionRoom(principal(blockerId), questionId, blockedId).roomId();
+		chatMessageService.send(principal(blockedId), roomId, new SendChatMessageRequest("before-block", null));
+		chatService.leaveRoom(principal(blockerId), roomId);
+		jdbc.update(
+			"INSERT INTO friendships (requester_id, addressee_id, status, blocked_by) VALUES (?, ?, 'blocked', ?)",
+			blockerId, blockedId, blockerId
+		);
+
+		assertThatThrownBy(() -> chatMessageService.send(
+			principal(blockedId), roomId, new SendChatMessageRequest("after-block", null)
+		)).isInstanceOf(BlockedChatException.class);
+
+		assertThat(memberState(roomId, blockerId).active()).isFalse();
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM messages", Integer.class)).isOne();
+	}
+
+	@Test
+	void imageMessageAcceptsOnlyTheSendersOwnUploadedFile() {
+		long authorId = insertUser("image-author");
+		long senderId = insertUser("image-sender");
+		long victimId = insertUser("image-victim");
+		long roomId = chatService.createQuestionRoom(
+			principal(senderId), insertQuestion(authorId, "image-question"), victimId
+		).roomId();
+		UUID victimFile = insertUploadedFile(victimId);
+		UUID ownFile = insertUploadedFile(senderId);
+
+		assertThatThrownBy(() -> chatMessageService.send(
+			principal(senderId), roomId, new SendChatMessageRequest(null, victimFile)
+		)).isInstanceOf(InvalidChatMessageException.class);
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM messages", Integer.class)).isZero();
+
+		assertThat(chatMessageService.send(
+			principal(senderId), roomId, new SendChatMessageRequest(null, ownFile)
+		).imageUrl()).isEqualTo("/api/v1/files/" + ownFile);
+	}
+
+	private UUID insertUploadedFile(long uploaderId) {
+		return jdbc.queryForObject("""
+			INSERT INTO files (uploader_id, s3_key, content_type, size_bytes, uploaded_at)
+			VALUES (?, 'final/' || gen_random_uuid(), 'image/jpeg', 10, now())
+			RETURNING file_id
+			""", UUID.class, uploaderId);
 	}
 
 	private ChatCursorPage<ChatMessageResponse> messages(long userId, long roomId) {
