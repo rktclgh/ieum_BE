@@ -147,6 +147,7 @@ jobs:
     environment: ieum-production
     timeout-minutes: 45
     outputs:
+      release_needed: ${{ steps.plan.outputs.release_needed }}
       artifact_id: ${{ steps.signed-artifact.outputs.artifact-id }}
       release_id: ${{ steps.release.outputs.release_id }}
       current: ${{ steps.plan.outputs.current }}
@@ -236,6 +237,7 @@ jobs:
         env:
           CURRENT_JSON: ${{ needs.local-plan.outputs.current_json }}
           MANUAL_REBUILD: ${{ github.event.inputs.rebuild || 'auto' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           current_json="$CURRENT_JSON"
@@ -263,9 +265,15 @@ jobs:
               case "$path" in app-ai/**|common/**|build.gradle.kts|settings.gradle.kts|gradle/**|gradlew|.dockerignore|deploy/app-ai/**) ai=true;; esac
               case "$path" in db/migrations/**|deploy/scripts/apply-admin-dashboard-migrations.sh|deploy/onprem/**|.github/workflows/release-onprem.yml) release_needed=true;; esac
             done < <(git diff --name-only "$current_backend" "$GITHUB_SHA")
-            if [[ "${{ github.event_name }}" == repository_dispatch ]]; then main=true; release_needed=true; fi
+            if [[ "$EVENT_NAME" == repository_dispatch ]]; then main=true; fi
+            if [[ "$main" == true || "$ai" == true ]]; then release_needed=true; fi
+          elif [[ "$MANUAL_REBUILD" == redeploy ]]; then release_needed=true
           fi
-          [[ "$release_needed" == true || "$MANUAL_REBUILD" == redeploy ]]
+          echo "release_needed=$release_needed" >> "$GITHUB_OUTPUT"
+          if [[ "$release_needed" != true ]]; then
+            echo "::notice::The current release already contains this commit; nothing to deploy."
+            exit 0
+          fi
           [[ "$main" == true || -n "$current_main" ]] && [[ "$ai" == true || -n "$current_ai" ]]
           echo "rebuild_main=$main" >> "$GITHUB_OUTPUT"; echo "rebuild_ai=$ai" >> "$GITHUB_OUTPUT"
           echo "current=$current_id" >> "$GITHUB_OUTPUT"; printf 'previous=%s\n' "$previous" >> "$GITHUB_OUTPUT"
@@ -275,6 +283,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
       - name: Build and push required immutable images
         id: images
+        if: steps.plan.outputs.release_needed == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -299,6 +308,7 @@ jobs:
           echo "main=$main" >> "$GITHUB_OUTPUT"; echo "ai=$ai" >> "$GITHUB_OUTPUT"
       - name: Assemble and sign release envelope
         id: release
+        if: steps.plan.outputs.release_needed == 'true'
         env:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
           EXPECTED_CURRENT: ${{ steps.plan.outputs.current }}
@@ -336,6 +346,7 @@ jobs:
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"; echo "bundle_sha=$bundle_sha" >> "$GITHUB_OUTPUT"; echo "envelope_sha=$envelope_sha" >> "$GITHUB_OUTPUT"
       - name: Upload exact signed release envelope
         id: signed-artifact
+        if: steps.plan.outputs.release_needed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ieum-release-envelope-${{ steps.release.outputs.release_id }}
@@ -347,6 +358,7 @@ jobs:
 
   local-apply:
     needs: build-sign
+    if: needs.build-sign.outputs.release_needed == 'true'
     runs-on: [self-hosted, linux, x64, ieum-prod-deploy]
     timeout-minutes: 15
     steps:
