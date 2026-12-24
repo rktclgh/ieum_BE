@@ -83,7 +83,7 @@ plan_git init -q; plan_git commit -q --allow-empty -m base
 plan_base="$(plan_git rev-parse HEAD)"
 digest="$(printf 'a%.0s' $(seq 1 64))"
 plan_case() {
-  local label="$1" event="$2" rebuild="$3" path="$4" want="$5" current
+  local label="$1" event="$2" rebuild="$3" path="$4" want="$5"
   plan_git checkout -q --detach "$plan_base"
   if [[ -n "$path" ]]; then
     mkdir -p "$plan_repo/$(dirname "$path")"; echo changed >"$plan_repo/$path"
@@ -106,5 +106,11 @@ plan_case "already released" push auto "" false
 plan_case "frontend update" repository_dispatch auto "" true,true,false
 plan_case "manual both" workflow_dispatch both "" true,true,true
 plan_case "manual redeploy" workflow_dispatch redeploy "" true,false,false
+# An unreadable deployed commit must fail instead of looking like "nothing to deploy".
+released_base="$plan_base"; plan_base_missing="$(printf 'b%.0s' $(seq 1 40))"
+if (cd "$plan_repo" && CURRENT_JSON="${current//$released_base/$plan_base_missing}" MANUAL_REBUILD=auto EVENT_NAME=push \
+  GITHUB_SHA="$released_base" GITHUB_OUTPUT="$plan_tmp/output" bash -e "$plan_tmp/plan.sh" >/dev/null 2>&1); then
+  fail "plan step must fail when the deployed commit is unknown"
+fi
 grep -Fq "if: needs.build-sign.outputs.release_needed == 'true'" <<<"$apply" || fail "apply must be skipped without a release"
 echo "Workflow transition contract passed."
